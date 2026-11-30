@@ -188,6 +188,76 @@ class StructuredAnalysisEngineTest {
         assertTrue(external.boundary.contains("不用于判断是否搬家"))
     }
 
+    @Test
+    fun monthPlainOutputSeparatesSwitchCarryoverAndInternalAdjustment() {
+        val yiWei = StructuredAnalysisEngine.analyze(
+            snapshot("丙午", finer = listOf("乙未"), daYun = "庚辰"),
+            LocalDateTime.of(2026, 7, 20, 12, 0),
+            AnalysisScope.MONTH,
+            ""
+        )
+        val bingShen = StructuredAnalysisEngine.analyze(
+            snapshot("丙午", finer = listOf("丙申"), daYun = "庚辰"),
+            LocalDateTime.of(2026, 8, 20, 12, 0),
+            AnalysisScope.MONTH,
+            ""
+        )
+        val dingYou = StructuredAnalysisEngine.analyze(
+            snapshot("丙午", finer = listOf("丁酉"), daYun = "庚辰"),
+            LocalDateTime.of(2026, 9, 20, 12, 0),
+            AnalysisScope.MONTH,
+            ""
+        )
+
+        assertEquals("这个月会切换工作或学习环境", yiWei.plain.headline)
+        assertTrue(yiWei.plain.prediction.contains("上一套") && yiWei.plain.prediction.contains("下一处"))
+        assertEquals("这个月没有新的转折，主要延续上月已经开始的事", bingShen.plain.headline)
+        assertTrue(bingShen.plain.prediction.contains("不会另起一个新阶段"))
+        assertEquals("这个月不会再换地方，主事是原环境内部调整", dingYou.plain.headline)
+        assertTrue(dingYou.plain.prediction.contains("内部配合、分工和流程"))
+    }
+
+    @Test
+    fun wuXuPlainOutputMarksAnotherEnvironmentSwitch() {
+        val reading = StructuredAnalysisEngine.analyze(
+            snapshot("丙午", finer = listOf("戊戌"), daYun = "庚辰"),
+            LocalDateTime.of(2026, 10, 20, 12, 0),
+            AnalysisScope.MONTH,
+            ""
+        )
+
+        assertEquals("这个月会切换工作或学习环境", reading.plain.headline)
+        assertTrue(reading.plain.reason.contains("工作学习位和日常位"))
+    }
+
+    @Test
+    fun plainOutputUsesDirectLanguageInsteadOfCandidateLanguage() {
+        val readings = listOf(
+            StructuredAnalysisEngine.analyze(
+                snapshot("壬寅", daYun = "庚辰"),
+                LocalDateTime.of(2022, 6, 1, 12, 0),
+                AnalysisScope.YEAR,
+                ""
+            ),
+            StructuredAnalysisEngine.analyze(
+                snapshot("丙午", finer = listOf("己亥", "辛丑", "丙申"), daYun = "庚辰"),
+                LocalDateTime.of(2026, 11, 23, 16, 0),
+                AnalysisScope.HOUR,
+                ""
+            )
+        )
+
+        assertEquals("这一年会同时定下正式身份和关系状态", readings[0].plain.headline)
+        assertEquals("这个时段主事是和同辈聊学习或工作", readings[1].plain.headline)
+        readings.forEach { reading ->
+            val output = "${reading.plain.headline}${reading.plain.prediction}${reading.plain.reason}"
+            assertFalse(output.contains("候选"))
+            assertFalse(output.contains("边界"))
+            assertFalse(output.contains("可能"))
+            assertFalse(output.contains("优先核对"))
+        }
+    }
+
     private fun analyze(year: String): StructuredReading = StructuredAnalysisEngine.analyze(
         snapshot(year), target, AnalysisScope.YEAR, ""
     )

@@ -205,6 +205,7 @@ private fun V7AnalysisPage(
     lastMemoryAfter: String,
     onSaveAndCalibrate: () -> Unit
 ) {
+    var showDetails by rememberSaveable(reading?.signature) { mutableStateOf(false) }
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(18.dp, 18.dp, 18.dp, 28.dp),
@@ -212,7 +213,7 @@ private fun V7AnalysisPage(
     ) {
         item {
             Text("时空象变", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = INK_V7)
-            Text("先定层级与关系，再落宫位和领域；冲刑合害破不直接判吉凶。", fontSize = 13.sp, color = Color.Gray)
+            Text("先给直接结论；排盘关系和推理过程可展开核对。", fontSize = 13.sp, color = Color.Gray)
         }
         item {
             V7Section("分析时间与范围") {
@@ -233,16 +234,24 @@ private fun V7AnalysisPage(
         } else if (snapshot == null || reading == null) {
             item { V7Section("时间格式有误") { Text("请使用 yyyy-MM-dd HH:mm") } }
         } else {
-            item { V7TimeSpace(snapshot, scope) }
-            item { V7Section("核心判断") { Text(reading.conclusion, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold) } }
-            item { V7Events(reading.events) }
-            item { V7Scenes(reading.scenes) }
-            item { V7Natal(reading.natal) }
-            item { V7Layers(reading.layers) }
-            item { V7Palaces(reading.palaces) }
-            item { V7Domains(reading.domains) }
-            item { V7Judgment(reading.judgment) }
-            item { V7Section("相似结构记忆（预测前）") { Text(reading.memoryBefore, lineHeight = 20.sp) } }
+            item { V7Plain(reading.plain) }
+            item {
+                OutlinedButton(onClick = { showDetails = !showDetails }, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (showDetails) "收起推理证据" else "查看排盘与推理证据")
+                }
+            }
+            if (showDetails) {
+                item { V7TimeSpace(snapshot, scope) }
+                item { V7Section("技术结论") { Text(reading.conclusion, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold) } }
+                item { V7Events(reading.events) }
+                item { V7Scenes(reading.scenes) }
+                item { V7Natal(reading.natal) }
+                item { V7Layers(reading.layers) }
+                item { V7Palaces(reading.palaces) }
+                item { V7Domains(reading.domains) }
+                item { V7Judgment(reading.judgment) }
+                item { V7Section("相似结构记忆（预测前）") { Text(reading.memoryBefore, lineHeight = 20.sp) } }
+            }
             item {
                 V7Section("记录实际发生") {
                     Text("可同时写多件事；系统按多领域记录，不再强塞进单一类别。", fontSize = 12.sp, color = Color.Gray)
@@ -259,6 +268,20 @@ private fun V7AnalysisPage(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun V7Plain(plain: PlainReading) {
+    V7Section("直接结论") {
+        Text(plain.headline, fontSize = 21.sp, fontWeight = FontWeight.Bold, color = GREEN_V7, lineHeight = 28.sp)
+        Spacer(Modifier.height(10.dp))
+        Text(plain.prediction, fontSize = 16.sp, lineHeight = 24.sp)
+        Spacer(Modifier.height(12.dp))
+        HorizontalDivider(color = LINE_V7)
+        Spacer(Modifier.height(10.dp))
+        Text("为什么这样断", fontSize = 12.sp, color = GREEN_V7, fontWeight = FontWeight.Bold)
+        Text(plain.reason, fontSize = 13.sp, color = Color.Gray, lineHeight = 20.sp)
     }
 }
 
@@ -417,6 +440,8 @@ private object V7RecordBuilder {
     fun build(date: String, reading: StructuredReading, actual: String, calibration: StructuredCalibration): String = buildString {
         appendLine(date)
         appendLine("§ORIGINAL｜范围=${reading.scope.label}")
+        appendLine("【人话结论】${reading.plain.headline}｜${reading.plain.prediction}")
+        appendLine("【直接依据】${reading.plain.reason}")
         appendLine("【核心】${reading.conclusion}")
         appendLine("【天干】${reading.stemConclusion}")
         appendLine("【地支】${reading.branchConclusion}")

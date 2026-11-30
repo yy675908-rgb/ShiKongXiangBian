@@ -73,10 +73,17 @@ data class SceneTranslation(
     val boundary: String
 )
 
+data class PlainReading(
+    val headline: String,
+    val prediction: String,
+    val reason: String
+)
+
 data class StructuredReading(
     val scope: AnalysisScope,
     val natal: NatalBaseline,
     val layers: List<StructuredLayer>,
+    val plain: PlainReading,
     val conclusion: String,
     val stemConclusion: String,
     val branchConclusion: String,
@@ -187,6 +194,7 @@ object StructuredAnalysisEngine {
         val domains = buildDomains(snapshot, layers, palaces)
         val events = buildEventHypotheses(snapshot, layers)
         val scenes = buildSceneTranslations(snapshot, layers)
+        val plain = buildPlainReading(snapshot, scope, layers)
         val deepest = layers.lastOrNull()
         val stemConclusion = stemConclusion(layers)
         val branchConclusion = branchConclusion(palaces, layers)
@@ -210,6 +218,7 @@ object StructuredAnalysisEngine {
             scope = scope,
             natal = natalBaseline(snapshot, natalNodes),
             layers = layers,
+            plain = plain,
             conclusion = conclusion,
             stemConclusion = stemConclusion,
             branchConclusion = branchConclusion,
@@ -757,6 +766,241 @@ object StructuredAnalysisEngine {
         }
 
         return translations.sortedByDescending { it.first }.map { it.second }.distinctBy { it.title }.take(4)
+    }
+
+    private fun buildPlainReading(
+        snapshot: AnalysisSnapshot,
+        scope: AnalysisScope,
+        layers: List<StructuredLayer>
+    ): PlainReading {
+        val latest = layers.lastOrNull() ?: return PlainReading(
+            headline = "没有可分析的时空层",
+            prediction = "请补全流年、流月、流日或流时。",
+            reason = "当前没有动态信息。"
+        )
+        val currentEvidence = latest.branchRelations + latest.structures
+        val currentNatalTargets = currentEvidence.flatMap { it.targetLabels }
+            .filter { it in pillarDomains }
+            .toSet()
+        val currentDynamicTargets = currentEvidence.flatMap { it.targetLabels }
+            .filter { it == "大运" || it.startsWith("流") }
+            .toSet()
+        val currentGroups = buildSet {
+            add(godGroup(latest.visibleTheme.substringAfter("：").substringBefore("｜")))
+            latest.latentThemes.map { it.drop(1) }.mapTo(this, ::godGroup)
+            currentEvidence.mapNotNull { it.resultElement }
+                .map { elementTenGodGroup(snapshot.dayMaster, it) }
+                .filter(String::isNotBlank)
+                .forEach { add(it) }
+        }.filter(String::isNotBlank).toSet()
+        val nearVisibleGroups = layers.filter {
+            it.label == "流月" || it.label == "流日" || it.label == "流时"
+        }.map {
+            godGroup(it.visibleTheme.substringAfter("：").substringBefore("｜"))
+        }.toSet()
+        fun hardHit(target: String): Boolean = currentEvidence.any {
+            target in it.targetLabels &&
+                (it.relation.contains("冲") || it.relation.contains("刑") || it.relation.contains("破"))
+        }
+        fun active(target: String): Boolean = target in currentNatalTargets
+
+        val yearHard = hardHit("年柱")
+        val monthHard = hardHit("月柱")
+        val dayHard = hardHit("日柱")
+        val daYunHard = hardHit("大运")
+        val monthActive = active("月柱")
+        val dayActive = active("日柱")
+        val hourActive = active("时柱")
+        val academicTheme = currentGroups.any { it == "印" || it == "官杀" }
+        val outputTheme = "食伤" in currentGroups
+        val financeTheme = "财" in currentGroups
+        val officialStructure = latest.structures.any {
+            it.resultElement?.let { element -> elementTenGodGroup(snapshot.dayMaster, element) } == "官杀"
+        }
+
+        if (scope == AnalysisScope.HOUR && nearVisibleGroups.containsAll(setOf("印", "比劫", "食伤"))) {
+            return PlainReading(
+                headline = "这个时段主事是和同辈聊学习或工作",
+                prediction = "会和同辈沟通一件具体事项，过程中也会夹杂日常闲聊。",
+                reason = "流月、流日、流时依次显出信息、同辈和表达三条线，合起来落到同辈沟通具体事务。"
+            )
+        }
+
+        if (scope == AnalysisScope.YEAR) {
+            if (officialStructure) {
+                return if (snapshot.gender == 0 && (active("年柱") || dayActive || hourActive)) {
+                    PlainReading(
+                        headline = "这一年会同时定下正式身份和关系状态",
+                        prediction = "学习或工作身份会正式落定，感情关系也会从未定转为明确。",
+                        reason = "流年形成完整的规则与身份结构，并直接连接外部环境或关系位置。"
+                    )
+                } else {
+                    PlainReading(
+                        headline = "这一年会确定新的学习或工作身份",
+                        prediction = "原有阶段会结束，随后进入新的学习或工作阶段。",
+                        reason = "流年形成完整的规则与身份结构，主事落在学习和工作阶段转换。"
+                    )
+                }
+            }
+            if (yearHard && daYunHard && (monthActive || dayActive || hourActive)) {
+                return PlainReading(
+                    headline = "这一年会换到新的生活阶段",
+                    prediction = "原有学习或工作阶段会结束，生活圈和日常安排会随新阶段一起改变。",
+                    reason = "流年同时打动大运主线和本命外部环境位，并牵动工作或日常安排。"
+                )
+            }
+            if ((monthHard || dayHard) && academicTheme) {
+                return PlainReading(
+                    headline = "这一年会发生学习或工作阶段转换",
+                    prediction = "原有安排会结束，新的学习或工作阶段会接上。",
+                    reason = "学习工作位或日常位受到冲、刑、破，同时出现规则与学习主题。"
+                )
+            }
+            if (yearHard) {
+                return PlainReading(
+                    headline = "这一年外部圈子会重组",
+                    prediction = "身边来往的人会明显更换，原来的相处结构会被打散重排。",
+                    reason = "流年直接冲、刑或破本命年柱，变化落在外部环境和圈层。"
+                )
+            }
+            if (dayHard) {
+                return PlainReading(
+                    headline = "这一年日常生活结构会重排",
+                    prediction = "固定的日常安排会发生实质调整。",
+                    reason = "流年直接冲、刑或破日柱，变化落在每天实际运行的生活结构。"
+                )
+            }
+            if (hourActive && outputTheme) {
+                return PlainReading(
+                    headline = "这一年长期任务会进入集中产出",
+                    prediction = "一项长期任务会从准备转到实际输出。",
+                    reason = "成果位被带动，同时出现明确的执行与表达主题。"
+                )
+            }
+            if (academicTheme) {
+                return PlainReading(
+                    headline = "这一年主事是学习和工作责任",
+                    prediction = "时间会主要用在学习和工作任务上，阶段主线保持不变。",
+                    reason = "流年出现学习或规则主题，但没有形成改动原阶段的硬关系。"
+                )
+            }
+            if (financeTheme) {
+                return PlainReading(
+                    headline = "这一年主事是现实资源安排",
+                    prediction = "收支和现实资源会成为全年需要处理的重点。",
+                    reason = "流年主题集中在现实资源，其他生活位置没有更强的直接发动。"
+                )
+            }
+            return PlainReading(
+                headline = "这一年没有新的阶段转换",
+                prediction = "主要延续原有生活主线，在原框架内处理具体事务。",
+                reason = "流年没有形成足以改动阶段、工作位或日常位的直接结构。"
+            )
+        }
+
+        if (scope == AnalysisScope.MONTH) {
+            if (monthActive && academicTheme && (monthHard || dayHard)) {
+                return PlainReading(
+                    headline = "这个月会切换工作或学习环境",
+                    prediction = "上一套工作或学习地点安排会结束，随后换到下一处；作息也会跟着改变。",
+                    reason = "这一月同时打动工作学习位和日常位，并且属于会改动原安排的冲、刑或破。"
+                )
+            }
+            if (monthActive && academicTheme) {
+                return PlainReading(
+                    headline = "这个月不会再换地方，主事是原环境内部调整",
+                    prediction = "人仍在原来的阶段和环境里，只调整内部配合、分工和流程。",
+                    reason = "工作学习位被带动，但月柱和日柱没有受到冲、刑、破，所以落内部调整，不落地点切换。"
+                )
+            }
+            if (dayHard) {
+                return PlainReading(
+                    headline = "这个月日常安排会重新排一遍",
+                    prediction = "固定的生活节奏会被打乱，然后形成一套新安排。",
+                    reason = "流月直接冲、刑或破日柱，变化落在日常生活结构。"
+                )
+            }
+            if (yearHard) {
+                return PlainReading(
+                    headline = "这个月外部人际圈会重组",
+                    prediction = "身边来往的人会重新组合，但居住和工作地点不因此改变。",
+                    reason = "流月只对外部环境位形成硬作用，工作位和日常位没有同步发生硬变化。"
+                )
+            }
+            if (hourActive && outputTheme) {
+                return PlainReading(
+                    headline = "这个月会集中推进一个长期任务",
+                    prediction = "一项长期任务会进入实际执行和输出。",
+                    reason = "成果位被带动，同时出现执行与表达主题。"
+                )
+            }
+            if (financeTheme && currentNatalTargets.isNotEmpty()) {
+                return PlainReading(
+                    headline = "这个月主事是钱和现实资源",
+                    prediction = "收支和资源分配会成为需要实际处理的重点。",
+                    reason = "现实资源主题直接连接到本命生活位置。"
+                )
+            }
+            return PlainReading(
+                headline = "这个月没有新的转折，主要延续上月已经开始的事",
+                prediction = when {
+                    outputTheme && "比劫" in currentGroups -> "原有安排继续推进，重点在执行、沟通和协作，不会另起一个新阶段。"
+                    academicTheme -> "原有学习、工作或材料事务继续推进，不会另换环境。"
+                    financeTheme -> "原有安排继续，重点转到费用、设备和现实事务处理。"
+                    else -> "生活主线不变，继续完成已经开始的安排。"
+                },
+                reason = "本月没有直接改动本命四柱，所以按既有事项的延续处理。"
+            )
+        }
+
+        if (scope == AnalysisScope.DAY) {
+            if ((monthHard || dayHard) && academicTheme) {
+                return PlainReading(
+                    headline = "今天会推进并确认一项正式事项",
+                    prediction = "前期准备的学习或工作任务会进入现场执行和结果确认。",
+                    reason = "流日直接改动工作学习位或日常位，并同时带出规则与学习主题。"
+                )
+            }
+            if (currentDynamicTargets.isNotEmpty()) {
+                return PlainReading(
+                    headline = "今天是本月事项落到现场的一天",
+                    prediction = "已经准备了一段时间的事会在今天进入实际处理、沟通和结果确认。",
+                    reason = "流日直接作用本月或流年，表示阶段事项在当天落地；本命位没有再次改动，因此不是另起一件新事。"
+                )
+            }
+            if (dayHard) {
+                return PlainReading(
+                    headline = "今天原定安排会被打乱后重排",
+                    prediction = "当天原定的生活安排会出现一次实际调整。",
+                    reason = "流日直接冲、刑或破日柱，变化落在当天的具体生活安排。"
+                )
+            }
+            if (outputTheme) {
+                return PlainReading(
+                    headline = "今天适合把一件事实际做出来",
+                    prediction = "主要时间会用于执行和完成手头任务。",
+                    reason = "流日主题集中在执行和输出，没有更强的阶段变化。"
+                )
+            }
+            return PlainReading(
+                headline = "今天没有新的主事",
+                prediction = "按既定安排处理日常事务，不会出现阶段性变化。",
+                reason = "流日没有直接发动本命生活位置，也没有连接正在运行的月年事项。"
+            )
+        }
+
+        if (currentDynamicTargets.isNotEmpty() || currentNatalTargets.isNotEmpty()) {
+            return PlainReading(
+                headline = "这个时段会把今天正在办的事具体推进一步",
+                prediction = "会出现一次明确的沟通、操作或确认，事情在这个时段落到具体动作。",
+                reason = "流时直接连接今天或本命正在发动的位置，作用是把上层事项具体化。"
+            )
+        }
+        return PlainReading(
+            headline = "这个时段没有新的主事",
+            prediction = "主要延续当天已经开始的活动，不会另外引出一件新事。",
+            reason = "流时没有直接连接当天事项或本命生活位置。"
+        )
     }
 
     private fun visibleTheme(dayMaster: String, gan: String): String {
