@@ -86,9 +86,9 @@ class StructuredAnalysisEngineTest {
         )
 
         assertNotEquals(monthHit.plain.headline, dayHit.plain.headline)
-        assertEquals("提交一笔报销申请", monthHit.plain.matter)
+        assertEquals("核对一笔工作费用的票据", monthHit.plain.matter)
         assertEquals(listOf("日常开支"), dayHit.plain.directions)
-        assertNull(dayHit.plain.matter)
+        assertEquals("核对一笔家庭账单", dayHit.plain.matter)
         assertTrue(monthHit.plain.reason.contains("月柱乙寅"))
         assertTrue(dayHit.plain.reason.contains("日柱丙寅"))
     }
@@ -121,14 +121,19 @@ class StructuredAnalysisEngineTest {
     }
 
     @Test
-    fun differentYearsYieldDifferentConcreteActionsOrAbstain() {
+    fun differentYearsYieldActionsOnTheRelevantPillar() {
         val chart = listOf("庚子", "辛丑", "壬寅", "癸卯")
         fun read(year: String) = StructuredAnalysisEngine.analyze(snapshot(year, natalGanZhi = chart),
             LocalDateTime.of(2044, 7, 1, 12, 0), AnalysisScope.YEAR, "").plain
 
         assertEquals("和别人分摊一笔费用", read("丙午").matter)
-        assertEquals("提交一份材料供审核", read("丁未").matter)
-        assertNull(read("甲辰").matter)
+        val claims = read("丁未")
+        assertEquals("提交一笔报销申请", claims.matter)
+        assertTrue(claims.reason.contains("月柱天干辛为正印"))
+        assertTrue(claims.reason.contains("丑中主气为正官"))
+        val third = read("甲辰")
+        assertEquals("与别人合做一件作品", third.matter)
+        assertTrue(third.reason.contains("时柱癸卯的地支关系为害"))
     }
 
     @Test
@@ -161,14 +166,26 @@ class StructuredAnalysisEngineTest {
     private val whenTested = LocalDateTime.of(2044, 7, 1, 12, 0)
 
     @Test
-    fun tiedPillarsDoNotChooseByListOrder() {
+    fun directionOnlyNeverOutvotesASupportedAction() {
         val chart = snapshot("丙午", natalGanZhi = listOf("庚辰", "丙子", "丙辰", "丙子"))
         val first = StructuredAnalysisEngine.analyze(chart, whenTested, AnalysisScope.YEAR, "").plain
         val reversed = StructuredAnalysisEngine.analyze(chart.copy(natal = chart.natal.reversed()), whenTested, AnalysisScope.YEAR, "").plain
-        assertNull(first.matter)
-        assertEquals(setOf("团队分工", "个人计划"), first.directions.toSet())
-        assertEquals(first.directions.toSet(), reversed.directions.toSet())
-        assertNull(reversed.matter)
+        assertEquals("团队重新分配工作", first.matter)
+        assertEquals(first.matter, reversed.matter)
+        assertEquals(first.ruleKey, reversed.ruleKey)
+    }
+
+    private fun tiedChart() = snapshot("丙辰", natalGanZhi = listOf("甲寅", "丙戌", "甲寅", "丙戌")).copy(daYun = null)
+
+    @Test
+    fun twoGenuineActionsRemainTiedInEitherPillarOrder() {
+        val chart = tiedChart()
+        val a = StructuredAnalysisEngine.analyze(chart, whenTested, AnalysisScope.YEAR, "").plain
+        val b = StructuredAnalysisEngine.analyze(chart.copy(natal = chart.natal.reversed()), whenTested, AnalysisScope.YEAR, "").plain
+        assertEquals(setOf("提交一件作品", "汇报一项工作进展"), a.alternatives.toSet())
+        assertEquals(a.alternatives, b.alternatives)
+        assertNull(a.matter)
+        assertNull(a.ruleKey)
     }
 
     @Test
@@ -259,11 +276,11 @@ class StructuredAnalysisEngineTest {
 
     @Test
     fun onlyVerifiedEarlierOutcomesCanResolveATie() {
-        val chart = snapshot("丙午", natalGanZhi = listOf("庚辰", "丙子", "丙辰", "丙子"))
+        val chart = tiedChart()
         val tied = StructuredAnalysisEngine.analyze(chart, whenTested, AnalysisScope.YEAR, "")
-        val isolated = snapshot("丙午", natalGanZhi = listOf("庚辰", "丙子", "丙辰", "乙酉"))
+        val isolated = snapshot("丙辰", natalGanZhi = listOf("甲寅", "丙戌", "甲寅", "丁巳")).copy(daYun = null)
         val rule = StructuredAnalysisEngine.analyze(isolated, whenTested, AnalysisScope.YEAR, "").plain
-        assertEquals("团队重新分配工作", rule.matter)
+        assertEquals("汇报一项工作进展", rule.matter)
         val example = SavedForecast.capture(tied, "2040-07-01", "2040-06-01").copy(plain = rule)
         val legacy = "V7|${tied.signature}|学业工作|学业工作|命中|一条旧记录"
         val first = StructuredCalibrationEngine.calibrate(example.copy(period = tied.period - 1), "", legacy, EventReview.HAPPENED, whenTested.minusDays(1)).memoryRaw
@@ -291,6 +308,79 @@ class StructuredAnalysisEngineTest {
             past, EventReview.MISSED, whenTested.plusDays(1)).memoryRaw
         assertEquals(read.plain, StructuredAnalysisEngine.analyze(chart, whenTested, AnalysisScope.YEAR, updated).plain)
         assertNull(StructuredAnalysisEngine.analyze(chart, whenTested.plusDays(2), AnalysisScope.YEAR, updated).plain.matter)
+    }
+
+    @Test
+    fun weakRepetitionWithoutAnotherContactGivesNoAction() {
+        val chart = snapshot("甲寅", natalGanZhi = List(4) { "甲寅" }).copy(daYun = null)
+        val plain = StructuredAnalysisEngine.analyze(chart, whenTested, AnalysisScope.YEAR, "").plain
+        assertNull(plain.matter)
+        assertTrue(plain.alternatives.isEmpty())
+        assertNotNull(plain.limit)
+        assertTrue(plain.reason.contains("同支"))
+    }
+
+    @Test
+    fun currentLayerWithNoContactNeverBorrowsAnEventFromAHigherLayer() {
+        val chart = snapshot("庚申", listOf("乙卯"), List(4) { "甲寅" }).copy(daYun = null)
+        val read = StructuredAnalysisEngine.analyze(chart, whenTested, AnalysisScope.MONTH, "")
+        assertTrue(read.layers.first().branchRelations.any { it.directConflict })
+        assertNull(read.plain.matter)
+        assertTrue(read.plain.alternatives.isEmpty())
+        assertTrue(read.plain.reason.contains("流月乙卯"))
+    }
+
+    @Test
+    fun receiptIsNotReimbursementWithoutAnIndependentProceduralClue() {
+        val testChart = snapshot("庚申", natalGanZhi = listOf("甲子", "乙寅", "丙午", "丁丑")).copy(daYun = null)
+        val receipts = StructuredAnalysisEngine.analyze(testChart, whenTested, AnalysisScope.YEAR, "").plain
+        assertEquals("核对一笔工作费用的票据", receipts.matter)
+        val target = LocalDateTime.of(2024, 4, 18, 14, 30)
+        val chart = GanZhiEngine.snapshot(LocalDateTime.of(1995, 1, 10, 23, 43), 0, target)
+        val claim = StructuredAnalysisEngine.analyze(chart, target, AnalysisScope.YEAR, "").plain
+        assertEquals("提交一笔报销申请", claim.matter)
+        assertTrue(claim.reason.contains("月柱天干丁为七杀"))
+        assertTrue(claim.reason.contains("地支关系为破"))
+    }
+
+    @Test
+    fun tiedForecastSurvivesSavingAndCannotBeScoredAsAHit() {
+        val read = StructuredAnalysisEngine.analyze(tiedChart(), whenTested, AnalysisScope.YEAR, "")
+        val saved = SavedForecast.capture(read, "2044-07-01", "2044-06-10")
+        val archived = requireNotNull(SavedForecast.pending(saved.pendingEntry()))
+        assertEquals(saved, archived)
+        val outcome = StructuredCalibrationEngine.calibrate(archived, "只发生了其中一件", "", EventReview.HAPPENED, whenTested)
+        assertEquals("两项并列，未判定", outcome.result)
+        assertTrue(StructuredCalibrationEngine.history(outcome.memoryRaw, read.signature, read.period + 1, whenTested).reviews.isEmpty())
+        val complete = ReadingRecords.complete(listOf(archived.pendingEntry()), archived, "原文", outcome)
+        assertTrue("【并列推测】" in complete)
+        assertTrue(archived.plain.alternatives.all { it in complete })
+    }
+
+    @Test
+    fun oldPinnedPredictionsCanStillBeReviewedAndReplacedInPlace() {
+        val read = StructuredAnalysisEngine.analyze(tiedChart(), whenTested, AnalysisScope.YEAR, "")
+        val legacy = SavedForecast.capture(read, "2044-07-01", "2044-06-10").copy(
+            plain = PlainReading(listOf("工作收支"), "提交一笔报销申请", "旧版依据", "old-rule"))
+        val oldEntry = legacy.pendingEntry()
+        assertTrue(oldEntry.startsWith("PRED1|"))
+        val restored = requireNotNull(SavedForecast.pending(oldEntry))
+        assertEquals(legacy, restored)
+        val outcome = StructuredCalibrationEngine.calibrate(restored, "", "", EventReview.MISSED, whenTested)
+        val entries = ReadingRecords.entries(ReadingRecords.complete(listOf(oldEntry), restored, "", outcome))
+        assertEquals(1, entries.size)
+        assertTrue("旧版依据" in entries.single())
+        assertTrue("核对结果　没发生" in entries.single())
+    }
+
+    @Test
+    fun nearestEarlierContactCanBeTheYearForAnHourlyReading() {
+        val target = LocalDateTime.of(2026, 12, 3, 10, 0)
+        val chart = GanZhiEngine.snapshot(LocalDateTime.of(1992, 8, 19, 2, 14), 1, target)
+        val reading = StructuredAnalysisEngine.analyze(chart, target, AnalysisScope.HOUR, "").plain
+        assertEquals("和别人分摊一笔费用", reading.matter)
+        assertTrue(reading.reason.contains("流时癸巳与年柱壬申"))
+        assertTrue(reading.reason.contains("流年丙午也作用于年柱"))
     }
 
     private fun snapshot(

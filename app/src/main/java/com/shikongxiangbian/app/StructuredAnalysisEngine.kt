@@ -50,10 +50,16 @@ data class PlainReading(
     val directions: List<String>,
     val matter: String?,
     val reason: String,
-    val ruleKey: String? = null
+    val ruleKey: String? = null,
+    val alternatives: List<String> = emptyList(),
+    val limit: String? = null
 ) {
     val headline: String get() = "方向：" + directions.joinToString("、").ifBlank { "无法判断" }
-    val prediction: String get() = "具体事项：" + (matter ?: "无法判断") + "。"
+    val prediction: String get() = when {
+        matter != null -> "具体事项：$matter。"
+        alternatives.isNotEmpty() -> "并列的推测：" + alternatives.joinToString("；") + "。"
+        else -> limit ?: "具体事项：无法判断。"
+    }
 }
 
 data class StructuredReading(
@@ -337,13 +343,29 @@ object StructuredAnalysisEngine {
 
     private data class Matter(val direction: String, val action: String? = null)
     private data class Interpretation(val matter: Matter, val explanation: String)
+    private enum class Origin { NATAL_STEM, NATAL_ROOT, EARLIER, GROUP }
+    private data class Clue(val text: String, val origin: Origin, val theme: String) {
+        // A natal theme appearing in both the stem and the root is one corroborating theme.
+        val vote get() = (if (origin == Origin.NATAL_ROOT) Origin.NATAL_STEM else origin) to theme
+    }
     private data class Route(
         val matter: Matter,
         val reasons: List<String>,
         val strength: Int,
         val confirmations: Int,
+        val visible: Boolean,
         val key: String
     )
+
+    private val routeOrder = compareBy<Route>({ it.strength }, { it.confirmations }, { it.visible })
+
+    private fun bestRoutes(routes: List<Route>): List<Route> {
+        val top = routes.maxWithOrNull(routeOrder) ?: return emptyList()
+        return routes.filter { routeOrder.compare(it, top) == 0 }
+    }
+
+    private fun ruleKey(routes: List<Route>) = routes.map { it.key }.distinct().sorted().joinToString("&")
+    private fun reasons(routes: List<Route>) = routes.flatMap { it.reasons }.distinct().joinToString("。", postfix = "。")
 
     private fun buildPlainReading(
         snapshot: AnalysisSnapshot,
@@ -353,81 +375,100 @@ object StructuredAnalysisEngine {
     ): PlainReading {
         val current = layers.lastOrNull()?.takeIf { it.label == scope.label }
             ?: return PlainReading(emptyList(), null, "缺少${scope.label}干支。")
-        val parent = layers.dropLast(1).lastOrNull()
-        val routes = snapshot.natal.flatMap { pillar -> routesFor(snapshot, scope, current, parent, pillar) }
+        val earlier = layers.dropLast(1).asReversed()
+        val routes = snapshot.natal.flatMap { pillar -> routesFor(snapshot, scope, current, earlier, pillar) }
         if (routes.isEmpty()) {
-            return PlainReading(emptyList(), null, "${current.label}${current.ganZhi}与本命四柱没有可区分具体事项的关系。")
+            return PlainReading(emptyList(), null, "${current.label}${current.ganZhi}与本命四柱没有可用的直接关系。",
+                limit = "这个时段没有单独指向某件事的线索。")
         }
-        // Keep real ties. The order of the four pillars must never choose the event.
-        val strength = routes.maxOf { it.strength }
-        val strongest = routes.filter { it.strength == strength }
-        val confirmations = strongest.maxOf { it.confirmations }
-        val tied = strongest.filter { it.confirmations == confirmations }
-        val byMatter = tied.groupBy { it.matter }
-        fun key(routes: List<Route>) = routes.map { it.key }.distinct().sorted().joinToString("&")
-        val pastMatch = if (byMatter.size > 1) byMatter.values.singleOrNull { alternatives ->
-            alternatives.first().matter.action != null && history.repeatedHit(key(alternatives))
+
+        // A direction and a dated action answer different questions. Rank comparable actions together.
+        val concrete = routes.filter { it.matter.action != null }
+        val allowed = concrete.filterNot { history.repeatedMiss(it.key) }
+        val byAction = allowed.groupBy { it.matter.action!! }
+            .filterValues { paths -> !history.missedTogether(paths.map { it.key }.toSet()) }
+            .mapValues { (_, paths) -> bestRoutes(paths) }
+        val best = bestRoutes(byAction.values.flatten())
+        if (best.isEmpty()) {
+            val broad = bestRoutes(routes)
+            val directions = broad.map { it.matter.direction }.distinct().sorted().takeIf { it.size <= 2 }.orEmpty()
+            val limit = when {
+                concrete.isNotEmpty() -> "相同条件下的具体推测以前已多次落空。"
+                directions.isEmpty() -> "线索分散在几件不同的事上。"
+                broad.all { it.confirmations == 0 } -> "还缺一条能印证具体事项的线索。"
+                else -> "能看出涉及的方面，具体会做什么还分不清。"
+            }
+            return PlainReading(directions, null, reasons(broad), limit = limit)
+        }
+        val tied = best.groupBy { it.matter.action!! }
+        val past = if (tied.size > 1) tied.values.singleOrNull { paths ->
+            history.hitTogether(paths.map { it.key }.toSet())
         } else null
-        val best = pastMatch ?: tied
-        val directions = best.map { it.matter.direction }.distinct().takeIf {
-            it.size <= 2 && (strength >= 2 || confirmations > 0)
-        }.orEmpty()
-        val matter = best.map { it.matter }.distinct().singleOrNull()
-        val reason = best.flatMap { it.reasons }.distinct().joinToString("。", postfix = "。")
-        if (matter?.action == null) return PlainReading(directions, null, reason)
-        val ruleKey = key(best)
-        if (history.repeatedMiss(ruleKey)) {
-            return PlainReading(directions, null, "$reason\n这条推测以前至少两次没有发生，至今没有确认发生的记录。")
+        val chosen = past ?: tied.values.singleOrNull()
+        if (chosen != null) {
+            val directions = chosen.map { it.matter.direction }.distinct().sorted()
+            val explanation = reasons(chosen) + if (past != null) "\n以前相同条件下，你至少两次确认这件事发生过。" else ""
+            return PlainReading(directions, chosen.first().matter.action, explanation, ruleKey(chosen))
         }
-        val explanation = if (pastMatch == null) reason else "$reason\n你的往期记录至少两次确认这件事发生过。"
-        return PlainReading(directions, matter.action, explanation, ruleKey)
+        val directions = best.map { it.matter.direction }.distinct().sorted().takeIf { it.size <= 2 }.orEmpty()
+        val alternatives = tied.keys.sorted().takeIf { it.size == 2 }.orEmpty()
+        val limit = if (alternatives.isNotEmpty()) "这两件事的依据一样多，暂时分不清。"
+            else "有几种同样说得通的解释，暂时分不清。"
+        return PlainReading(directions, null, reasons(best), alternatives = alternatives, limit = limit)
     }
+
+    private fun earlierContact(layer: StructuredLayer, pillar: String): InteractionEvidence? =
+        layer.branchRelations.firstOrNull {
+            pillar in it.targetLabels && ("冲" in it.relation.split("＋") || it.relation == "六合")
+        } ?: layer.structures.firstOrNull { it.resultElement != null && pillar in it.targetLabels }
+        ?: layer.stemRelations.firstOrNull { pillar in it.targetLabels && (it.directConflict || "天干合" in it.relation) }
 
     private fun routesFor(
         snapshot: AnalysisSnapshot,
         scope: AnalysisScope,
         current: StructuredLayer,
-        parent: StructuredLayer?,
+        earlier: List<StructuredLayer>,
         pillar: PillarView
     ): List<Route> {
         val branch = current.branchRelations.firstOrNull { pillar.label in it.targetLabels }
         val stem = current.stemRelations.firstOrNull {
             pillar.label in it.targetLabels && (it.directConflict || "天干合" in it.relation)
         }
-        val groups = current.structures.filter { it.resultElement != null && pillar.label in it.targetLabels }
-        if (branch == null && stem == null && groups.isEmpty()) return emptyList()
+        val formations = current.structures.filter { it.resultElement != null && pillar.label in it.targetLabels }
+        val groupClues = current.structures.filter { it.directConflict && pillar.label in it.targetLabels && it.relation.contains("三刑") }
+        if (branch == null && stem == null && formations.isEmpty() && groupClues.isEmpty()) return emptyList()
         val relations = branch?.relation.orEmpty().split("＋")
-        val mixed = "六合" in relations && ("破" in relations || "刑" in relations)
+        val clash = "冲" in relations
+        val joined = "六合" in relations && "破" !in relations && "刑" !in relations
+        val friction = relations.any { it == "刑" || it == "破" || it == "害" } || groupClues.isNotEmpty()
         val strength = when {
-            "冲" in relations -> 4
-            groups.isNotEmpty() -> 3
-            !mixed && "六合" in relations -> 2
+            clash -> 5
+            formations.isNotEmpty() -> 4
+            joined -> 3
+            friction || stem != null -> 2
             else -> 1
         }
-        val parentHit = parent?.branchRelations?.firstOrNull {
-            pillar.label in it.targetLabels && ("冲" in it.relation.split("＋") || it.relation == "六合")
-        } ?: parent?.structures?.firstOrNull { it.resultElement != null && pillar.label in it.targetLabels }
+        val sourceZhi = current.ganZhi.last().toString()
         val visibleGroup = godGroup(current.tenGod)
         val sources = linkedMapOf(visibleGroup to "${current.label}天干${current.ganZhi.first()}为${current.tenGod}")
-        for (formed in groups) {
-            val group = elementTenGodGroup(snapshot.dayMaster, formed.resultElement!!)
-            sources.putIfAbsent(group, "${formed.relation}对应$group")
+        val formed = formations.groupBy { elementTenGodGroup(snapshot.dayMaster, it.resultElement!!) }
+        formed.forEach { (group, hits) -> sources.putIfAbsent(group, "${hits.first().relation}对应$group") }
+
+        val context = mutableMapOf<String, MutableList<Clue>>()
+        fun addClue(group: String, text: String, origin: Origin) {
+            context.getOrPut(group) { mutableListOf() }.add(Clue(text, origin, group))
         }
-        val natalStemGroup = if (pillar.label == "日柱") null else godGroup(pillar.tenGod)
-        val natalThemes = buildMap {
-            // The day stem is the reference for all ten gods, so it cannot confirm 比劫.
-            if (natalStemGroup != null) put(natalStemGroup, "${pillar.label}天干${pillar.gan}为${pillar.tenGod}")
-            pillar.hiddenTenGod.firstOrNull()?.let { putIfAbsent(godGroup(it), "${pillar.zhi}中主气为$it") }
+        if (pillar.label != "日柱") addClue(godGroup(pillar.tenGod), "${pillar.label}天干${pillar.gan}为${pillar.tenGod}", Origin.NATAL_STEM)
+        pillar.hiddenTenGod.firstOrNull()?.let { root ->
+            addClue(godGroup(root), "${pillar.zhi}中主气为$root", Origin.NATAL_ROOT)
         }
-        val context = mutableMapOf<String, MutableList<String>>()
-        natalThemes.forEach { (group, reason) -> context.getOrPut(group) { mutableListOf() }.add(reason) }
-        if (parent != null && parentHit != null) {
-            val group = godGroup(parent.tenGod)
-            context.getOrPut(group) { mutableListOf() }.add(
-                "${parent.label}${parent.ganZhi}也作用于${pillar.label}（${parentHit.relation}），天干为${parent.tenGod}"
-            )
+        // Prefer the nearest time layer that actually reaches this pillar.
+        val echo = earlier.firstNotNullOfOrNull { layer -> earlierContact(layer, pillar.label)?.let { layer to it } }
+        if (echo != null) {
+            val (period, contact) = echo
+            addClue(godGroup(period.tenGod),
+                "${period.label}${period.ganZhi}也作用于${pillar.label}（${contact.relation}），天干为${period.tenGod}", Origin.EARLIER)
         }
-        val sourceZhi = current.ganZhi.last().toString()
         current.latentThemes.firstOrNull()?.let { mainQi ->
             val group = godGroup(mainQi.drop(1))
             if (sourceZhi != pillar.zhi && group in context) {
@@ -436,29 +477,34 @@ object StructuredAnalysisEngine {
         }
         val path = buildList {
             if (branch != null) add("${current.label}${current.ganZhi}与${pillar.label}${pillar.ganZhi}的地支关系为${branch.relation}")
-            for (formed in groups) {
-                val partners = formed.targetLabels.zip(formed.targetSymbols).joinToString("、") { (label, zhi) -> label + zhi }
-                add("${current.label}${sourceZhi}与${partners}构成${formed.relation}")
+            if (stem != null) add("${current.label}${current.ganZhi}与${pillar.label}${pillar.ganZhi}的天干关系为${stem.relation}")
+            for (hit in formations + groupClues) {
+                val partners = hit.targetLabels.zip(hit.targetSymbols).joinToString("、") { (label, zhi) -> label + zhi }
+                add("${current.label}${sourceZhi}与${partners}构成${hit.relation}")
             }
-            if (isEmpty() && stem != null) add("${current.label}${current.ganZhi}与${pillar.label}${pillar.ganZhi}的天干关系为${stem.relation}")
         }
+        val relationKey = formations.map { it.relation }.sorted().joinToString("+") + "/" + branch?.relation.orEmpty()
         return sources.flatMap { (group, source) ->
-            // The central branch of a trine supplies its element by definition; its own main qi
-            // cannot independently confirm the element of that same trine.
-            val formedTheme = groups.any { elementTenGodGroup(snapshot.dayMaster, it.resultElement!!) == group }
-            val inheritedRoot = formedTheme && group != visibleGroup && group != natalStemGroup
-            val sameTheme = context[group].orEmpty().filterNot { inheritedRoot && it == natalThemes[group] }.toMutableList()
-            if (group == visibleGroup) {
-                groups.firstOrNull { elementTenGodGroup(snapshot.dayMaster, it.resultElement!!) == group }
-                    ?.let { sameTheme.add(it.relation) }
-            }
-            // Two different themes only narrow the event if both act on this pillar.
-            val paired = context.mapNotNull { (other, reasons) ->
+            // The trine's own central branch and the day stem cannot corroborate themselves.
+            val same = context[group].orEmpty().filterNot {
+                it.origin == Origin.NATAL_ROOT && group in formed && group != visibleGroup
+            }.distinctBy { it.origin }.toMutableList()
+            if (group == visibleGroup) formed[group]?.firstOrNull()?.let { same.add(Clue(it.relation, Origin.GROUP, group)) }
+            val paired = context.mapNotNull { (other, clues) ->
                 val interpretation = pairedMatter(pillar.label, group, other) ?: return@mapNotNull null
-                interpretation to (sameTheme + reasons)
+                if (pillar.label == "月柱" && setOf(group, other) == setOf("财", "印")) {
+                    // Documents and expenses point to receipts. Naming reimbursement also needs
+                    // a separate indication of a formal procedure on this same pillar.
+                    val procedure = context["官杀"].orEmpty()
+                    if (procedure.isNotEmpty()) {
+                        return@mapNotNull Interpretation(Matter("工作收支", "提交一笔报销申请"),
+                            "费用、单据和审核要求同时出现，推测会申请报销") to (same + clues + procedure)
+                    }
+                }
+                interpretation to (same + clues)
             }
             val candidates = paired.ifEmpty {
-                val matter = interpret(pillar.label, group, scope, "冲" in relations, "六合" in relations, snapshot.gender)
+                val matter = interpret(pillar.label, group, scope, clash, joined, snapshot.gender)
                 val meaning = when (group) {
                     "印" -> "印在这里取学习和资料的意思"
                     "财" -> if (matter.direction == "感情") "这里按日柱的关系看感情" else "财在这里指钱和支出"
@@ -466,18 +512,28 @@ object StructuredAnalysisEngine {
                     "官杀" -> if (matter.direction == "感情") "这里按日柱的关系看感情" else "官杀在这里指工作或学业上的要求"
                     else -> "比劫在这里指身边的同辈"
                 }
-                listOf(Interpretation(matter, meaning) to sameTheme)
+                listOf(Interpretation(matter, meaning) to same)
             }
             candidates.map { (interpretation, evidence) ->
                 val matter = interpretation.matter
-                val supported = strength >= 2 && !mixed && evidence.isNotEmpty()
-                val reasons = if (supported && matter.action != null) {
-                    (listOf(interpretation.explanation) + path + source + evidence).distinct()
-                } else (path + source + evidence).distinct()
-                val relationKey = groups.map { it.relation }.sorted().joinToString("+") + "/" + branch?.relation.orEmpty()
+                val clues = evidence.distinct()
+                val origins = clues.map { it.origin }.toSet()
+                val supported = when {
+                    clues.isEmpty() -> false
+                    strength >= 3 -> true
+                    // A branch relation needs independent stem or earlier-period support. A stem-only
+                    // relation needs root or earlier-period support. A repeated branch alone is insufficient.
+                    strength == 2 -> (branch != null && stem != null) ||
+                        Origin.EARLIER in origins ||
+                        (friction && (Origin.NATAL_STEM in origins || group == visibleGroup && Origin.NATAL_ROOT in origins)) ||
+                        (stem != null && Origin.NATAL_ROOT in origins)
+                    else -> Origin.EARLIER in origins && echo?.first?.ganZhi != current.ganZhi
+                }
+                val explanation = if (supported && matter.action != null) listOf(interpretation.explanation) else emptyList()
                 Route(
-                    if (supported) matter else matter.copy(action = null), reasons, strength, evidence.distinct().size,
-                    "${pillar.label}:$group:$relationKey:${matter.action.orEmpty()}"
+                    if (supported) matter else matter.copy(action = null),
+                    (explanation + path + source + clues.map { it.text }).distinct(),
+                    strength, clues.distinctBy { it.vote }.size, group == visibleGroup, "${pillar.label}:$group:$relationKey:${matter.action.orEmpty()}"
                 )
             }
         }
@@ -487,10 +543,15 @@ object StructuredAnalysisEngine {
         val themes = setOf(current, other)
         return when {
             pillar == "月柱" && themes == setOf("官杀", "印") -> Interpretation(Matter("学业与工作", "提交一份材料供审核"), "这条规则把官杀理解为审核要求，把印理解为书面材料")
-            pillar == "月柱" && themes == setOf("财", "印") -> Interpretation(Matter("工作收支", "提交一笔报销申请"), "这条规则把财理解为费用，把印理解为单据，合起来推测为报销")
+            pillar == "月柱" && themes == setOf("财", "印") -> Interpretation(Matter("工作收支", "核对一笔工作费用的票据"), "财指费用，印指单据，合起来推测为核对票据")
             pillar == "月柱" && themes == setOf("官杀", "食伤") -> Interpretation(Matter("学业与工作", "参加一次考核"), "食伤指当面表达，官杀指考核要求")
             pillar == "时柱" && themes == setOf("食伤", "印") -> Interpretation(Matter("写作", "修改一份稿件"), "食伤指写作，印指文字材料")
             pillar in setOf("年柱", "日柱") && themes == setOf("财", "比劫") -> Interpretation(Matter("共同开支", "和别人分摊一笔费用"), "财指费用，比劫指同辈，合起来推测为分摊开支")
+            pillar == "日柱" && themes == setOf("财", "印") -> Interpretation(Matter("日常开支", "核对一笔家庭账单"), "日柱取日常生活，财指费用，印指单据")
+            pillar == "日柱" && themes == setOf("官杀", "印") -> Interpretation(Matter("个人手续", "提交办理个人手续所需的材料"), "日柱取个人事务，官杀指手续要求，印指书面材料")
+            pillar == "年柱" && themes == setOf("比劫", "印") -> Interpretation(Matter("朋友往来", "和熟人交换学习资料"), "年柱取人际往来，比劫指同辈，印指学习资料")
+            pillar == "时柱" && themes == setOf("比劫", "食伤") -> Interpretation(Matter("个人作品", "与别人合做一件作品"), "时柱取作品，食伤指创作，比劫指同伴")
+            pillar == "时柱" && themes == setOf("官杀", "印") -> Interpretation(Matter("个人计划", "按要求修改一份计划书"), "时柱取计划，官杀指要求，印指书面材料")
             else -> null
         }
     }

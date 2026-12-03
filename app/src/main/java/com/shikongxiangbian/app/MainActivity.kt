@@ -295,12 +295,13 @@ private fun V7AnalysisPage(
 @Composable
 private fun V7Plain(plain: PlainReading, pinned: Boolean, onPin: () -> Unit) {
     V7Section("本次推测") {
-        if (plain.directions.isEmpty() && plain.matter == null) {
-            Text("这次推不出具体事项。", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = GREEN_V7)
-        } else {
+        if (plain.directions.isNotEmpty()) {
             Text(plain.headline, fontSize = 19.sp, fontWeight = FontWeight.Bold, color = GREEN_V7, lineHeight = 26.sp)
             Spacer(Modifier.height(8.dp))
-            Text(plain.prediction, fontSize = 16.sp, lineHeight = 24.sp)
+        }
+        Text(plain.prediction, fontSize = 16.sp, lineHeight = 24.sp)
+        if (plain.alternatives.isNotEmpty() && plain.limit != null) {
+            Text(plain.limit, fontSize = 13.sp, color = Color.Gray)
         }
         if (pinned) Text("已保存，可在记录页核对。", fontSize = 13.sp, color = Color.Gray)
         else OutlinedButton(onClick = onPin) { Text("先保存这条推测") }
@@ -418,7 +419,7 @@ private fun V7RecordsPage(
             var expanded by rememberSaveable(record) { mutableStateOf(false) }
             V7Section(body.lineSequence().firstOrNull().orEmpty()) {
                 val lines = body.lineSequence()
-                val preview = lines.filter { it.startsWith("【方向】") || it.startsWith("【具体事项】") || it.startsWith("【人话结论】") }
+                val preview = lines.filter { it.startsWith("【方向】") || it.startsWith("【具体事项】") || it.startsWith("【人话结论】") || it.startsWith("【并列推测】") }
                     .joinToString("\n")
                 if (preview.isNotEmpty()) Text(preview, lineHeight = 20.sp)
                 if (saved != null) Text("待核对", fontSize = 13.sp, color = GREEN_V7)
