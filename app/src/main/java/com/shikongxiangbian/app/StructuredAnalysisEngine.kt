@@ -157,7 +157,7 @@ object StructuredAnalysisEngine {
         val palaces = buildPalaces(layers)
         val signature = buildSignature(snapshot, scope, layers.lastOrNull(), palaces, layers)
         val period = GanZhiEngine.periodIndex(snapshot, target, scope)
-        val history = StructuredCalibrationEngine.history(memoryRaw, signature, period)
+        val history = StructuredCalibrationEngine.history(memoryRaw, signature, period, target)
         val plain = buildPlainReading(snapshot, scope, layers, history)
         return StructuredReading(
             scope, natalBaseline(snapshot, natalNodes), layers, plain, palaces,

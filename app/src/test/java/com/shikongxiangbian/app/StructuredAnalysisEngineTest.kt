@@ -213,9 +213,9 @@ class StructuredAnalysisEngineTest {
         val period = read.period
         var memory = ""
         fun add(t: Long, review: EventReview, forecast: SavedForecast = saved) {
-            memory = StructuredCalibrationEngine.calibrate(forecast.copy(period = t), "", memory, review).memoryRaw
+            memory = StructuredCalibrationEngine.calibrate(forecast.copy(period = t), "", memory, review, whenTested.minusDays(1)).memoryRaw
         }
-        fun past() = StructuredCalibrationEngine.history(memory, read.signature, period)
+        fun past() = StructuredCalibrationEngine.history(memory, read.signature, period, whenTested)
         add(period - 1, EventReview.MISSED)
         add(period - 1, EventReview.MISSED)
         add(period, EventReview.MISSED)
@@ -231,7 +231,7 @@ class StructuredAnalysisEngineTest {
         assertFalse(past().repeatedMiss(key))
         add(period - 2, EventReview.HAPPENED)
         assertTrue(past().repeatedHit(key))
-        memory = StructuredCalibrationEngine.calibrate(saved.copy(period = period - 2), "补充备注", memory).memoryRaw
+        memory = StructuredCalibrationEngine.calibrate(saved.copy(period = period - 2), "补充备注", memory, reviewedAt = whenTested.minusDays(1)).memoryRaw
         assertTrue(past().repeatedHit(key))
         add(period - 2, EventReview.UNKNOWN)
         assertFalse(past().repeatedHit(key))
@@ -266,9 +266,9 @@ class StructuredAnalysisEngineTest {
         assertEquals("团队重新分配工作", rule.matter)
         val example = SavedForecast.capture(tied, "2040-07-01", "2040-06-01").copy(plain = rule)
         val legacy = "V7|${tied.signature}|学业工作|学业工作|命中|一条旧记录"
-        val first = StructuredCalibrationEngine.calibrate(example.copy(period = tied.period - 1), "", legacy, EventReview.HAPPENED).memoryRaw
+        val first = StructuredCalibrationEngine.calibrate(example.copy(period = tied.period - 1), "", legacy, EventReview.HAPPENED, whenTested.minusDays(1)).memoryRaw
         assertNull(StructuredAnalysisEngine.analyze(chart, whenTested, AnalysisScope.YEAR, first).plain.matter)
-        val second = StructuredCalibrationEngine.calibrate(example.copy(period = tied.period - 2), "", first, EventReview.HAPPENED).memoryRaw
+        val second = StructuredCalibrationEngine.calibrate(example.copy(period = tied.period - 2), "", first, EventReview.HAPPENED, whenTested.minusDays(1)).memoryRaw
         assertEquals(rule.matter, StructuredAnalysisEngine.analyze(chart, whenTested, AnalysisScope.YEAR, second).plain.matter)
     }
 
@@ -278,6 +278,19 @@ class StructuredAnalysisEngineTest {
         val missing = StructuredAnalysisEngine.analyze(onlyYear, whenTested, AnalysisScope.MONTH, "").plain
         assertNull(missing.matter)
         assertTrue(missing.reason.contains("缺少流月"))
+    }
+
+    @Test
+    fun feedbackEnteredLaterCannotChangeAnEarlierReading() {
+        val chart = snapshot("己未")
+        val read = StructuredAnalysisEngine.analyze(chart, whenTested, AnalysisScope.YEAR, "")
+        val saved = SavedForecast.capture(read, "2040-07-01", "2040-06-10")
+        val past = StructuredCalibrationEngine.calibrate(saved.copy(period = read.period - 2), "",
+            "", EventReview.MISSED, whenTested.minusDays(1)).memoryRaw
+        val updated = StructuredCalibrationEngine.calibrate(saved.copy(period = read.period - 1), "",
+            past, EventReview.MISSED, whenTested.plusDays(1)).memoryRaw
+        assertEquals(read.plain, StructuredAnalysisEngine.analyze(chart, whenTested, AnalysisScope.YEAR, updated).plain)
+        assertNull(StructuredAnalysisEngine.analyze(chart, whenTested.plusDays(2), AnalysisScope.YEAR, updated).plain.matter)
     }
 
     private fun snapshot(

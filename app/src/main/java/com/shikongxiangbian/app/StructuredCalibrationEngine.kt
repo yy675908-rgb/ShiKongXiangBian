@@ -1,5 +1,7 @@
 package com.shikongxiangbian.app
 
+import java.time.LocalDateTime
+
 data class StructuredCalibration(
     val result: String,
     val actualDomains: List<String>,
@@ -32,7 +34,8 @@ object StructuredCalibrationEngine {
         saved: SavedForecast,
         actualEvent: String,
         memoryRaw: String,
-        review: EventReview? = null
+        review: EventReview? = null,
+        reviewedAt: LocalDateTime = LocalDateTime.now()
     ): StructuredCalibration {
         val plain = saved.plain
         val actual = classifyActual(actualEvent)
@@ -44,11 +47,11 @@ object StructuredCalibrationEngine {
         }
         val text = plain.matter?.let { "原预测：$it。" } ?: "本次只记录实际经历。"
         val row = listOf(
-            "V8", identity(saved.signature), saved.scope.name, saved.period.toString(),
-            plain.ruleKey.orEmpty(), verified?.name.orEmpty(), actual.joinToString(","), sanitize(actualEvent)
+            "V9", identity(saved.signature), saved.scope.name, saved.period.toString(),
+            plain.ruleKey.orEmpty(), verified?.name.orEmpty(), reviewedAt.toString(), actual.joinToString(","), sanitize(actualEvent)
         ).joinToString("|")
         val updated = if (memoryRaw.isBlank()) row else memoryRaw.trimEnd() + "\n" + row
-        val after = history(updated, saved.signature, saved.period + 1).summary
+        val after = history(updated, saved.signature, saved.period + 1, reviewedAt).summary
         return StructuredCalibration(result, actual.toList(), text, after, updated)
     }
 
@@ -58,7 +61,7 @@ object StructuredCalibrationEngine {
         return (listOf(chart) + tokens.filter { it.startsWith("birth=") || it.startsWith("sect=") }.sorted()).joinToString(";")
     }
 
-    internal fun history(raw: String, signature: String, before: Long): ReadingHistory {
+    internal fun history(raw: String, signature: String, before: Long, asOf: LocalDateTime): ReadingHistory {
         if (raw.isBlank()) return ReadingHistory("没有以前的记录。")
         val chart = identity(signature)
         if (chart.isEmpty()) return ReadingHistory("没有这张命盘的记录。")
@@ -66,13 +69,16 @@ object StructuredCalibrationEngine {
         val byPeriod = mutableMapOf<Pair<String, Long>, EventReview>()
         var sameChart = false
         for (line in raw.lineSequence()) {
-            val fields = line.split('|', limit = 8)
+            val fields = line.split('|', limit = 9)
             if (fields.size < 2) continue
             if (fields[0] == "V7" && identity(fields[1]) == chart.substringBefore(";")) sameChart = true
-            if (fields[0] != "V8" || fields.size != 8 || fields[1] != chart) continue
+            if (fields[0] == "V8" && fields[1] == chart) sameChart = true
+            if (fields[0] != "V9" || fields.size != 9 || fields[1] != chart) continue
             sameChart = true
             val period = fields[3].toLongOrNull() ?: continue
             if (fields[2] != scope || period >= before || fields[4].isEmpty()) continue
+            val recorded = runCatching { LocalDateTime.parse(fields[6]) }.getOrNull() ?: continue
+            if (recorded > asOf) continue
             val review = EventReview.entries.firstOrNull { it.name == fields[5] } ?: continue
             val key = fields[4] to period
             if (review == EventReview.UNKNOWN) byPeriod.remove(key)
