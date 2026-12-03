@@ -18,6 +18,14 @@ internal data class ReadingHistory(
     val summary: String,
     val reviews: Map<String, List<EventReview>> = emptyMap()
 ) {
+    fun hitTogether(keys: Set<String>) = reviews.keys.any { rule ->
+        rule.split('&').all { it in keys } && repeatedHit(rule)
+    }
+
+    fun missedTogether(keys: Set<String>) = reviews.keys.any { rule ->
+        rule.split('&').all { it in keys } && repeatedMiss(rule)
+    }
+
     fun repeatedHit(rule: String): Boolean {
         val observations = reviews[rule].orEmpty()
         return observations.count { it == EventReview.HAPPENED } >= 2 && EventReview.MISSED !in observations
@@ -41,6 +49,7 @@ object StructuredCalibrationEngine {
         val actual = classifyActual(actualEvent)
         val verified = review.takeIf { plain.matter != null && plain.ruleKey != null }
         val result = when {
+            plain.alternatives.isNotEmpty() -> "两项并列，未判定"
             plain.matter == null -> "未作具体预测"
             verified == null -> "未核对"
             else -> verified.label
