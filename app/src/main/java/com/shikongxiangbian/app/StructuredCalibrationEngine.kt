@@ -8,70 +8,81 @@ data class StructuredCalibration(
     val memoryRaw: String
 )
 
-object StructuredCalibrationEngine {
-    private data class MemoryRow(
-        val signature: String,
-        val predicted: Set<String>,
-        val actual: Set<String>,
-        val result: String
-    )
+enum class EventReview(val label: String) {
+    HAPPENED("发生了"), MISSED("没发生"), UNKNOWN("说不清")
+}
 
-    fun calibrate(
-        reading: StructuredReading,
-        actualEvent: String,
-        memoryRaw: String
-    ): StructuredCalibration {
-        val actual = classifyActual(actualEvent)
-        val predicted = reading.domains.take(5).flatMap { normalizePredicted(it.domain) }.toSet()
-        val overlap = actual.intersect(predicted)
-        val result = when {
-            actual.isEmpty() -> "待积累"
-            overlap.isEmpty() -> "偏离"
-            overlap.size == actual.size -> "命中"
-            else -> "部分命中"
-        }
-        val actualText = actual.ifEmpty { setOf("未分类") }.joinToString("、")
-        val text = when (result) {
-            "命中" -> "实际落点为${actualText}，在本次候选领域内；保留原判断并追加为同类样本。"
-            "部分命中" -> "实际落点为${actualText}，其中${overlap.joinToString("、")}与候选领域重合；其余作为新增信息。"
-            "偏离" -> "实际落点为${actualText}，与本次优先候选不重合；原判断不改写，本次偏离用于以后校正相似结构。"
-            else -> "实际描述暂未形成稳定领域标签；保存原文，不强行归类。"
-        }
-        val line = listOf(
-            "V7",
-            sanitize(reading.signature),
-            predicted.joinToString(","),
-            actual.joinToString(","),
-            result,
-            sanitize(actualEvent)
-        ).joinToString("|")
-        val updated = if (memoryRaw.isBlank()) line else memoryRaw.trimEnd() + "\n" + line
-        return StructuredCalibration(
-            result = result,
-            actualDomains = actual.toList(),
-            text = text,
-            memoryAfter = memorySummary(updated, reading.signature),
-            memoryRaw = updated
-        )
+internal data class ReadingHistory(
+    val summary: String,
+    val reviews: Map<String, List<EventReview>> = emptyMap()
+) {
+    fun repeatedHit(rule: String): Boolean {
+        val observations = reviews[rule].orEmpty()
+        return observations.count { it == EventReview.HAPPENED } >= 2 && EventReview.MISSED !in observations
     }
 
-    fun memorySummary(memoryRaw: String, signature: String): String {
-        val rows = memoryRows(memoryRaw)
-        if (rows.isEmpty()) {
-            return if (memoryRaw.isBlank()) {
-                "暂无结构化历史样本；保存实际事件后开始积累。"
-            } else {
-                "旧版历史记录已保留；新版按相似结构重新积累，不用旧单标签反推本次事件。"
-            }
+    fun repeatedMiss(rule: String): Boolean {
+        val observations = reviews[rule].orEmpty()
+        return observations.count { it == EventReview.MISSED } >= 2 && EventReview.HAPPENED !in observations
+    }
+}
+
+object StructuredCalibrationEngine {
+    internal fun calibrate(
+        saved: SavedForecast,
+        actualEvent: String,
+        memoryRaw: String,
+        review: EventReview? = null
+    ): StructuredCalibration {
+        val plain = saved.plain
+        val actual = classifyActual(actualEvent)
+        val verified = review.takeIf { plain.matter != null && plain.ruleKey != null }
+        val result = when {
+            plain.matter == null -> "未作具体预测"
+            verified == null -> "未核对"
+            else -> verified.label
         }
-        val current = signatureTokens(signature)
-        val similar = rows.map { it to jaccard(current, signatureTokens(it.signature)) }
-            .filter { it.second >= 0.45 }
-            .sortedByDescending { it.second }
-        if (similar.isEmpty()) return "已有${rows.size}条结构化记录，尚无足够相似的结构。"
-        val counts = similar.flatMap { it.first.actual }.groupingBy { it }.eachCount()
-            .entries.sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
-        return "相似结构${similar.size}条；实际较常落在${counts.take(4).joinToString("、") { "${it.key}${it.value}次" }}。相似只提供排序，不覆盖本次原始判断。"
+        val text = plain.matter?.let { "原预测：$it。" } ?: "本次只记录实际经历。"
+        val row = listOf(
+            "V8", identity(saved.signature), saved.scope.name, saved.period.toString(),
+            plain.ruleKey.orEmpty(), verified?.name.orEmpty(), actual.joinToString(","), sanitize(actualEvent)
+        ).joinToString("|")
+        val updated = if (memoryRaw.isBlank()) row else memoryRaw.trimEnd() + "\n" + row
+        val after = history(updated, saved.signature, saved.period + 1).summary
+        return StructuredCalibration(result, actual.toList(), text, after, updated)
+    }
+
+    private fun identity(signature: String): String {
+        val tokens = signature.split(",")
+        val chart = tokens.firstOrNull { it.startsWith("chart=") } ?: return ""
+        return (listOf(chart) + tokens.filter { it.startsWith("birth=") || it.startsWith("sect=") }.sorted()).joinToString(";")
+    }
+
+    internal fun history(raw: String, signature: String, before: Long): ReadingHistory {
+        if (raw.isBlank()) return ReadingHistory("没有以前的记录。")
+        val chart = identity(signature)
+        if (chart.isEmpty()) return ReadingHistory("没有这张命盘的记录。")
+        val scope = signature.split(",").firstOrNull { it.startsWith("scope=") }?.substringAfter("=")
+        val byPeriod = mutableMapOf<Pair<String, Long>, EventReview>()
+        var sameChart = false
+        for (line in raw.lineSequence()) {
+            val fields = line.split('|', limit = 8)
+            if (fields.size < 2) continue
+            if (fields[0] == "V7" && identity(fields[1]) == chart.substringBefore(";")) sameChart = true
+            if (fields[0] != "V8" || fields.size != 8 || fields[1] != chart) continue
+            sameChart = true
+            val period = fields[3].toLongOrNull() ?: continue
+            if (fields[2] != scope || period >= before || fields[4].isEmpty()) continue
+            val review = EventReview.entries.firstOrNull { it.name == fields[5] } ?: continue
+            val key = fields[4] to period
+            if (review == EventReview.UNKNOWN) byPeriod.remove(key)
+            else byPeriod[key] = review
+        }
+        if (!sameChart) return ReadingHistory("没有同一本命的样本。")
+        if (byPeriod.isEmpty()) return ReadingHistory("这张盘在此时间范围内还没有核对过的往期预测。")
+        val confirmed = byPeriod.values.count { it == EventReview.HAPPENED }
+        val summary = "以前核对过${byPeriod.size}条具体预测：发生${confirmed}条，没发生${byPeriod.size - confirmed}条。"
+        return ReadingHistory(summary, byPeriod.entries.groupBy({ it.key.first }, { it.value }))
     }
 
     internal fun classifyActual(text: String): Set<String> {
@@ -93,35 +104,5 @@ object StructuredCalibrationEngine {
             .toCollection(linkedSetOf())
     }
 
-    private fun normalizePredicted(domain: String): Set<String> = buildSet {
-        if (domain.contains("身体") || domain.contains("医疗")) add("身体健康")
-        if (domain.contains("财务") || domain.contains("消费") || domain.contains("资源")) add("财务资源")
-        if (domain.contains("学业") || domain.contains("工作") || domain.contains("制度") || domain.contains("文书") || domain.contains("学习")) add("学业工作")
-        if (domain.contains("成果") || domain.contains("表达") || domain.contains("技能")) add("表达产出")
-        if (domain.contains("感情") || domain.contains("亲密")) add("感情关系")
-        if (domain.contains("同辈") || domain.contains("社会环境") || domain.contains("人际")) add("人际关系")
-        if (domain.contains("家庭") || domain.contains("居住") || domain.contains("日常生活") || domain.contains("子女")) add("家庭生活")
-        if (domain.contains("享受")) add("休闲享受")
-    }
-
-    private fun memoryRows(raw: String): List<MemoryRow> = raw.lineSequence().mapNotNull { line ->
-        if (!line.startsWith("V7|")) return@mapNotNull null
-        val fields = line.split("|", limit = 6)
-        if (fields.size < 5) return@mapNotNull null
-        MemoryRow(
-            signature = fields[1],
-            predicted = fields[2].split(",").filter(String::isNotBlank).toSet(),
-            actual = fields[3].split(",").filter(String::isNotBlank).toSet(),
-            result = fields[4]
-        )
-    }.toList()
-
-    private fun signatureTokens(signature: String): Set<String> = signature.split(",").filter(String::isNotBlank).toSet()
-
-    private fun jaccard(a: Set<String>, b: Set<String>): Double {
-        if (a.isEmpty() || b.isEmpty()) return 0.0
-        return a.intersect(b).size.toDouble() / a.union(b).size
-    }
-
-    private fun sanitize(text: String): String = text.replace("|", "／").replace("\n", " ").trim()
+    private fun sanitize(text: String): String = text.replace("|", "／").replace('\r', ' ').replace('\n', ' ').trim()
 }

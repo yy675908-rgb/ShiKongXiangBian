@@ -19,7 +19,9 @@ data class DaYunView(
     val startYear: Int,
     val endYear: Int,
     val startAge: Int,
-    val endAge: Int
+    val endAge: Int,
+    val startsAt: LocalDateTime? = null,
+    val endsBefore: LocalDateTime? = null
 )
 
 data class AnalysisSnapshot(
@@ -28,7 +30,9 @@ data class AnalysisSnapshot(
     val dayMaster: String,
     val gender: Int,
     val daYun: DaYunView?,
-    val relations: List<String>
+    val relations: List<String>,
+    val lateZiSect: Int = 2,
+    val birth: LocalDateTime? = null
 )
 
 object GanZhiEngine {
@@ -96,11 +100,16 @@ object GanZhiEngine {
         )
 
         val yun = birthEc.getYun(gender, 2)
-        val active = yun.getDaYun(12).firstOrNull {
-            it.index > 0 && target.year in it.startYear..it.endYear
-        }
-        val daYun = active?.let {
-            DaYunView(it.ganZhi, it.startYear, it.endYear, it.startAge, it.endAge)
+        val start = yun.startSolar
+        val firstStart = LocalDateTime.of(start.year, start.month, start.day, start.hour, start.minute, start.second)
+        val daYun = if (target < firstStart) null else {
+            var decades = (target.year - firstStart.year) / 10
+            if (target < firstStart.plusYears(decades * 10L)) decades--
+            val active = yun.getDaYun(decades + 2).last()
+            DaYunView(
+                active.ganZhi, active.startYear, active.endYear, active.startAge, active.endAge,
+                firstStart.plusYears(decades * 10L), firstStart.plusYears((decades + 1) * 10L)
+            )
         }
 
         val nodes = buildList {
@@ -115,8 +124,34 @@ object GanZhiEngine {
             dayMaster = dayMaster,
             gender = gender,
             daYun = daYun,
-            relations = detectRelations(nodes)
+            relations = detectRelations(nodes),
+            lateZiSect = lateZiSect,
+            birth = birth
         )
+    }
+
+    /** Identifies an actual observation period, even when two dates in it are saved separately. */
+    internal fun periodIndex(snapshot: AnalysisSnapshot, target: LocalDateTime, scope: AnalysisScope): Long {
+        val date = target.toLocalDate()
+        return when (scope) {
+            AnalysisScope.YEAR, AnalysisScope.MONTH -> {
+                // Lunar years here change at Li Chun. The Gregorian year 4 starts the 甲子 cycle.
+                val cycle = Math.floorMod(target.year - 4, 60)
+                val yearPillar = "${"甲乙丙丁戊己庚辛壬癸"[cycle % 10]}${zhiOrder[cycle % 12]}"
+                val calendar by lazy {
+                    Solar.fromYmdHms(target.year, target.monthValue, target.dayOfMonth, target.hour, target.minute, target.second).lunar.eightChar
+                }
+                val currentYear = snapshot.dynamic.firstOrNull { it.label == "流年" }?.ganZhi ?: calendar.year
+                val year = if (target.monthValue <= 2 && currentYear != yearPillar) target.year - 1 else target.year
+                if (scope == AnalysisScope.YEAR) year.toLong() else {
+                    val month = snapshot.dynamic.firstOrNull { it.label == "流月" }?.zhi ?: calendar.monthZhi
+                    year * 12L + Math.floorMod(zhiOrder.indexOf(month) - zhiOrder.indexOf("寅"), 12)
+                }
+            }
+            AnalysisScope.DAY ->
+                date.toEpochDay() + if (snapshot.lateZiSect == 1 && target.hour == 23) 1 else 0
+            AnalysisScope.HOUR -> Math.floorDiv(date.toEpochDay() * 24 + target.hour + 1, 2L)
+        }
     }
 
     private fun pillar(label: String, gz: String, dayMaster: String): PillarView {
