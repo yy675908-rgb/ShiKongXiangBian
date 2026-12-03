@@ -52,7 +52,7 @@ import androidx.compose.ui.unit.sp
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
-private val FMT_V7 = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+private val FMT_V7 = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm").withResolverStyle(java.time.format.ResolverStyle.STRICT)
 private val BG_V7 = Color(0xFFF7F8F7)
 private val INK_V7 = Color(0xFF17201C)
 private val GREEN_V7 = Color(0xFF214E3E)
@@ -85,8 +85,9 @@ class MainActivity : ComponentActivity() {
                         prefs.edit().putString("birth", birth).putInt("gender", gender).putInt("sect", sect).apply()
                     },
                     onSaveScope = { prefs.edit().putInt("scopeV7", it).apply() },
-                    onSaveRecords = { prefs.edit().putString("recordsV7", it).apply() },
-                    onSaveMemory = { prefs.edit().putString("memoryV7", it).apply() }
+                    onSaveEntries = { records, memory ->
+                        prefs.edit().putString("recordsV7", records).putString("memoryV7", memory).apply()
+                    }
                 )
             }
         }
@@ -103,8 +104,7 @@ private fun V7App(
     savedMemory: String,
     onSaveSettings: (String, Int, Int) -> Unit,
     onSaveScope: (Int) -> Unit,
-    onSaveRecords: (String) -> Unit,
-    onSaveMemory: (String) -> Unit
+    onSaveEntries: (String, String) -> Unit
 ) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var birthText by rememberSaveable { mutableStateOf(savedBirth) }
@@ -112,24 +112,45 @@ private fun V7App(
     var sect by rememberSaveable { mutableIntStateOf(savedSect) }
     var scopeIndex by rememberSaveable { mutableIntStateOf(savedScope.coerceIn(0, AnalysisScope.entries.lastIndex)) }
     var dateText by rememberSaveable { mutableStateOf(LocalDateTime.now().format(FMT_V7)) }
-    var actualText by rememberSaveable { mutableStateOf("") }
-    var recordsRaw by rememberSaveable { mutableStateOf(savedRecords) }
-    var memoryRaw by rememberSaveable { mutableStateOf(savedMemory) }
-    var lastCorrection by rememberSaveable { mutableStateOf("") }
-    var lastMemoryAfter by rememberSaveable { mutableStateOf("") }
+    var actualText by rememberSaveable(birthText, gender, sect, dateText, scopeIndex) { mutableStateOf("") }
+    var review by rememberSaveable(birthText, gender, sect, dateText, scopeIndex) { mutableStateOf<EventReview?>(null) }
+    var recordsRaw by remember { mutableStateOf(savedRecords) }
+    var memoryRaw by remember { mutableStateOf(savedMemory) }
+    var lastCorrection by rememberSaveable(birthText, gender, sect, dateText, scopeIndex) { mutableStateOf("") }
+    var lastMemoryAfter by rememberSaveable(birthText, gender, sect, dateText, scopeIndex) { mutableStateOf("") }
     val scope = AnalysisScope.entries[scopeIndex]
 
     val target = remember(dateText) { runCatching { LocalDateTime.parse(dateText, FMT_V7) }.getOrNull() }
-    val snapshot = remember(birthText, gender, sect, target) {
-        runCatching {
-            if (birthText.isBlank() || target == null) null
-            else GanZhiEngine.snapshot(LocalDateTime.parse(birthText, FMT_V7), gender, target, sect)
-        }.getOrNull()
+    val birth = remember(birthText) { runCatching { LocalDateTime.parse(birthText, FMT_V7) }.getOrNull() }
+    val snapshot = remember(birth, gender, sect, target) {
+        if (birth == null || target == null || target < birth) null
+        else runCatching { GanZhiEngine.snapshot(birth, gender, target, sect) }.getOrNull()
+    }
+    val inputError = when {
+        birth == null -> "请按示例填写公历出生时间，例如 1990-06-15 08:30。"
+        target == null -> "请按示例填写分析时间，例如 2026-03-15 08:30。"
+        target < birth -> "分析时间早于出生时间。"
+        else -> "这个日期无法排盘。"
     }
     // 实际事件只追加校正；同一次取象的原文不因保存结果而重算。
     val reading = remember(snapshot, target, scope) {
         if (snapshot != null && target != null) StructuredAnalysisEngine.analyze(snapshot, target, scope, memoryRaw) else null
     }
+
+    val entries = remember(recordsRaw) { ReadingRecords.entries(recordsRaw) }
+    val pinned = remember(entries, reading) {
+        entries.asSequence().mapNotNull(SavedForecast::pending).firstOrNull {
+            it.signature == reading?.signature && it.period == reading.period
+        }
+    }
+    fun complete(saved: SavedForecast, note: String, outcome: EventReview?): StructuredCalibration {
+        val result = StructuredCalibrationEngine.calibrate(saved, note, memoryRaw, outcome)
+        recordsRaw = ReadingRecords.complete(entries, saved, note, result)
+        memoryRaw = result.memoryRaw
+        onSaveEntries(recordsRaw, memoryRaw)
+        return result
+    }
+    fun capture(current: StructuredReading) = SavedForecast.capture(current, dateText, LocalDateTime.now().format(FMT_V7))
 
     Scaffold(
         containerColor = BG_V7,
@@ -145,33 +166,39 @@ private fun V7App(
             0 -> V7AnalysisPage(
                 modifier = Modifier.padding(padding),
                 dateText = dateText,
-                onDateText = { dateText = it; lastCorrection = ""; lastMemoryAfter = "" },
-                onNow = { dateText = LocalDateTime.now().format(FMT_V7); lastCorrection = ""; lastMemoryAfter = "" },
+                onDateText = { dateText = it },
+                onNow = { dateText = LocalDateTime.now().format(FMT_V7) },
                 scope = scope,
-                onScope = { scopeIndex = it.ordinal; onSaveScope(it.ordinal); lastCorrection = ""; lastMemoryAfter = "" },
+                onScope = { scopeIndex = it.ordinal; onSaveScope(it.ordinal) },
                 snapshot = snapshot,
                 reading = reading,
                 hasBirth = birthText.isNotBlank(),
+                inputError = inputError,
+                pinned = pinned,
+                onPin = {
+                    if (reading != null) {
+                        recordsRaw = ReadingRecords.pin(entries, capture(reading))
+                        onSaveEntries(recordsRaw, memoryRaw)
+                    }
+                },
+                review = review,
+                onReview = { review = it },
                 onOpenSettings = { tab = 2 },
                 actualText = actualText,
                 onActualText = { actualText = it },
                 lastCorrection = lastCorrection,
                 lastMemoryAfter = lastMemoryAfter,
                 onSaveAndCalibrate = {
-                    if (reading != null && actualText.isNotBlank()) {
-                        val calibration = StructuredCalibrationEngine.calibrate(reading, actualText.trim(), memoryRaw)
-                        memoryRaw = calibration.memoryRaw
-                        onSaveMemory(memoryRaw)
-                        lastCorrection = "${calibration.result}｜${calibration.text}"
+                    if (reading != null && (actualText.isNotBlank() || review != null)) {
+                        val calibration = complete(pinned ?: capture(reading), actualText.trim(), review)
+                        lastCorrection = "已保存 · ${calibration.result}"
                         lastMemoryAfter = calibration.memoryAfter
-                        val record = V7RecordBuilder.build(dateText, reading, actualText.trim(), calibration)
-                        recordsRaw = if (recordsRaw.isBlank()) record else record + "\u001E" + recordsRaw
-                        onSaveRecords(recordsRaw)
                         actualText = ""
+                        review = null
                     }
                 }
             )
-            1 -> V7RecordsPage(Modifier.padding(padding), recordsRaw)
+            1 -> V7RecordsPage(Modifier.padding(padding), entries) { saved, note, outcome -> complete(saved, note, outcome) }
             else -> V7SettingsPage(
                 modifier = Modifier.padding(padding),
                 birthText = birthText,
@@ -198,6 +225,11 @@ private fun V7AnalysisPage(
     snapshot: AnalysisSnapshot?,
     reading: StructuredReading?,
     hasBirth: Boolean,
+    inputError: String,
+    pinned: SavedForecast?,
+    onPin: () -> Unit,
+    review: EventReview?,
+    onReview: (EventReview) -> Unit,
     onOpenSettings: () -> Unit,
     actualText: String,
     onActualText: (String) -> Unit,
@@ -213,7 +245,6 @@ private fun V7AnalysisPage(
     ) {
         item {
             Text("时空象变", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = INK_V7)
-            Text("先给直接结论；排盘关系和推理过程可展开核对。", fontSize = 13.sp, color = Color.Gray)
         }
         item {
             V7Section("分析时间与范围") {
@@ -226,45 +257,35 @@ private fun V7AnalysisPage(
                         FilterChip(selected = scope == item, onClick = { onScope(item) }, label = { Text(item.label) })
                     }
                 }
-                Text("当前只分析到${scope.label}，更细时层不会反过来覆盖上层主线。", fontSize = 12.sp, color = Color.Gray)
             }
         }
         if (!hasBirth) {
             item { V7Section("先定本命") { Text("请先设置出生时间。") ; Spacer(Modifier.height(8.dp)); Button(onClick = onOpenSettings) { Text("设置本命") } } }
         } else if (snapshot == null || reading == null) {
-            item { V7Section("时间格式有误") { Text("请使用 yyyy-MM-dd HH:mm") } }
+            item { V7Section("请检查时间") { Text(inputError) } }
         } else {
-            item { V7Plain(reading.plain) }
+            val plain = pinned?.plain ?: reading.plain
+            item { V7Plain(plain, pinned != null, onPin) }
             item {
                 OutlinedButton(onClick = { showDetails = !showDetails }, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (showDetails) "收起推理证据" else "查看排盘与推理证据")
+                    Text(if (showDetails) "收起依据" else "查看依据和排盘")
                 }
             }
             if (showDetails) {
+                item { V7Section("这次判断的依据") { Text(plain.reason, lineHeight = 20.sp) } }
                 item { V7TimeSpace(snapshot, scope) }
-                item { V7Section("技术结论") { Text(reading.conclusion, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold) } }
-                item { V7Events(reading.events) }
-                item { V7Scenes(reading.scenes) }
                 item { V7Natal(reading.natal) }
                 item { V7Layers(reading.layers) }
                 item { V7Palaces(reading.palaces) }
-                item { V7Domains(reading.domains) }
-                item { V7Judgment(reading.judgment) }
-                item { V7Section("相似结构记忆（预测前）") { Text(reading.memoryBefore, lineHeight = 20.sp) } }
+                item { V7Section("往期核对") { Text(reading.memoryBefore, lineHeight = 20.sp) } }
             }
             item {
-                V7Section("记录实际发生") {
-                    Text("可同时写多件事；系统按多领域记录，不再强塞进单一类别。", fontSize = 12.sp, color = Color.Gray)
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(actualText, onActualText, Modifier.fillMaxWidth(), minLines = 4, label = { Text("实际事件与结果") })
-                    Spacer(Modifier.height(10.dp))
-                    Button(onClick = onSaveAndCalibrate, enabled = actualText.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("保存并校正") }
-                }
-            }
-            item {
-                V7Section("校正结果") {
-                    Text(if (lastCorrection.isBlank()) "尚未保存实际事件。原始判断会完整保留。" else lastCorrection, lineHeight = 20.sp)
-                    if (lastMemoryAfter.isNotBlank()) { Spacer(Modifier.height(8.dp)); Text(lastMemoryAfter, fontSize = 13.sp, color = Color.Gray) }
+                V7Section("核对实际情况") {
+                    ReviewForm(plain.matter, review, onReview, actualText, onActualText, onSaveAndCalibrate)
+                    if (lastCorrection.isNotBlank()) {
+                        Text(lastCorrection, lineHeight = 20.sp)
+                        Text(lastMemoryAfter, fontSize = 13.sp, color = Color.Gray)
+                    }
                 }
             }
         }
@@ -272,26 +293,30 @@ private fun V7AnalysisPage(
 }
 
 @Composable
-private fun V7Plain(plain: PlainReading) {
-    V7Section("直接结论") {
-        Text(plain.headline, fontSize = 21.sp, fontWeight = FontWeight.Bold, color = GREEN_V7, lineHeight = 28.sp)
-        Spacer(Modifier.height(10.dp))
-        Text(plain.prediction, fontSize = 16.sp, lineHeight = 24.sp)
-        Spacer(Modifier.height(12.dp))
-        HorizontalDivider(color = LINE_V7)
-        Spacer(Modifier.height(10.dp))
-        Text("为什么这样断", fontSize = 12.sp, color = GREEN_V7, fontWeight = FontWeight.Bold)
-        Text(plain.reason, fontSize = 13.sp, color = Color.Gray, lineHeight = 20.sp)
+private fun V7Plain(plain: PlainReading, pinned: Boolean, onPin: () -> Unit) {
+    V7Section("本次推测") {
+        if (plain.directions.isEmpty() && plain.matter == null) {
+            Text("这次推不出具体事项。", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = GREEN_V7)
+        } else {
+            Text(plain.headline, fontSize = 19.sp, fontWeight = FontWeight.Bold, color = GREEN_V7, lineHeight = 26.sp)
+            Spacer(Modifier.height(8.dp))
+            Text(plain.prediction, fontSize = 16.sp, lineHeight = 24.sp)
+        }
+        if (pinned) Text("已保存，可在记录页核对。", fontSize = 13.sp, color = Color.Gray)
+        else OutlinedButton(onClick = onPin) { Text("先保存这条推测") }
     }
 }
 
 @Composable
 private fun V7TimeSpace(snapshot: AnalysisSnapshot, scope: AnalysisScope) {
-    V7Section("时空原始信息") {
+    V7Section("排盘") {
         Text("日主：${snapshot.dayMaster}　性别：${if (snapshot.gender == 0) "女" else "男"}", fontWeight = FontWeight.Bold, color = GREEN_V7)
         Spacer(Modifier.height(8.dp))
         V7Pillars(snapshot.natal)
-        snapshot.daYun?.let { Spacer(Modifier.height(9.dp)); Text("大运：${it.ganZhi}　${it.startYear}–${it.endYear}", fontWeight = FontWeight.SemiBold) }
+        snapshot.daYun?.let {
+            Spacer(Modifier.height(9.dp))
+            Text("大运：${it.ganZhi}　${it.startsAt?.format(FMT_V7)} 交运", fontWeight = FontWeight.SemiBold)
+        }
         Spacer(Modifier.height(9.dp))
         V7Pillars(snapshot.dynamic.take(scope.dynamicCount))
     }
@@ -314,53 +339,28 @@ private fun V7Pillars(pillars: List<PillarView>) {
 
 @Composable
 private fun V7Natal(natal: NatalBaseline) {
-    V7Section("本命基线") {
+    V7Section("本命四柱") {
         V7Sub("时令", natal.season)
         V7Sub("日主", natal.dayMaster)
         V7Sub("根气", natal.roots)
         V7Sub("生源与泄口", natal.sourceOutlet)
-        V7Sub("明暗结构", natal.visibleHidden)
-        Text(natal.rule, fontSize = 12.sp, color = Color.Gray)
-    }
-}
-
-@Composable
-private fun V7Events(events: List<EventHypothesis>) {
-    V7Section("综合应事 · 同一事件可带动多宫") {
-        if (events.isEmpty()) Text("当前结构不足以形成稳定的综合事件。")
-        events.forEachIndexed { index, event ->
-            V7Sub("${index + 1}. ${event.title}｜${event.level}", "${event.description}\n依据：${event.basis}")
-        }
-    }
-}
-
-@Composable
-private fun V7Scenes(scenes: List<SceneTranslation>) {
-    V7Section("场景翻译 · 结构到现实") {
-        if (scenes.isEmpty()) Text("当前结构不足以继续翻译为具体场景。")
-        scenes.forEachIndexed { index, scene ->
-            V7Sub(
-                "${index + 1}. ${scene.title}｜${scene.level}",
-                "阶段：${scene.phase}\n路径：${scene.path}\n候选：${scene.candidates.joinToString("；")}\n边界：${scene.boundary}"
-            )
-        }
+        V7Sub("四柱与藏干", natal.visibleHidden)
     }
 }
 
 @Composable
 private fun V7Layers(layers: List<StructuredLayer>) {
-    V7Section("逐层入场") {
+    V7Section("各柱干支关系") {
         layers.forEach { layer ->
             Card(Modifier.fillMaxWidth().padding(vertical = 5.dp), colors = CardDefaults.cardColors(containerColor = BG_V7), shape = RoundedCornerShape(13.dp)) {
                 Column(Modifier.padding(12.dp)) {
                     Text("${layer.order}. ${layer.label}${layer.ganZhi}", fontWeight = FontWeight.Bold, color = GREEN_V7)
                     Spacer(Modifier.height(6.dp))
-                    V7Sub("天干显层", layer.visibleTheme)
+                    V7Sub("天干十神", layer.tenGod)
                     V7Sub("地支藏干", layer.latentThemes.joinToString("、").ifBlank { "无" })
                     V7Evidence("天干关系", layer.stemRelations)
                     V7Evidence("地支关系", layer.branchRelations)
                     V7Evidence("成组结构", layer.structures)
-                    V7Sub("本层结论", layer.synthesis)
                 }
             }
         }
@@ -373,44 +373,71 @@ private fun V7Evidence(title: String, evidence: List<InteractionEvidence>) {
     if (evidence.isEmpty()) Text("未见直接关系", fontSize = 13.sp, color = Color.Gray)
     else evidence.forEach { item ->
         Text("• ${item.sourceLabel}${item.sourceSymbol} → ${item.targetLabels.zip(item.targetSymbols).joinToString("、") { it.first + it.second }}：${item.relation}", lineHeight = 19.sp)
-        Text(item.meaning, fontSize = 12.sp, color = Color.Gray, lineHeight = 17.sp)
     }
     Spacer(Modifier.height(7.dp))
 }
 
 @Composable
 private fun V7Palaces(palaces: List<PalaceActivation>) {
-    V7Section("宫位发动") {
-        if (palaces.isEmpty()) Text("本层未直接发动本命宫位。")
+    V7Section("各柱对应的关系") {
+        if (palaces.isEmpty()) Text("没有直接关系。")
         palaces.forEach { palace ->
-            V7Sub("${palace.pillar}｜${palace.level}", "候选：${palace.domains.joinToString("、")}\n依据：${palace.reasons.joinToString("、")}")
+            V7Sub(palace.pillar, palace.reasons.joinToString("、"))
         }
     }
 }
 
 @Composable
-private fun V7Domains(domains: List<DomainCandidate>) {
-    V7Section("领域候选") {
-        domains.forEach { domain ->
-            V7Sub("${domain.domain}｜${domain.level}", "依据：${domain.basis}\n边界：${domain.boundary}")
+private fun ReviewForm(
+    matter: String?, review: EventReview?, onReview: (EventReview) -> Unit,
+    note: String, onNote: (String) -> Unit, onSave: () -> Unit
+) {
+    if (matter != null) {
+        Text("“$matter”发生了吗？", fontSize = 14.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            EventReview.entries.forEach { option ->
+                FilterChip(selected = review == option, onClick = { onReview(option) }, label = { Text(option.label) })
+            }
         }
     }
+    OutlinedTextField(note, onNote, Modifier.fillMaxWidth(), minLines = 2, label = { Text("实际发生了什么") })
+    Spacer(Modifier.height(8.dp))
+    Button(onClick = onSave, enabled = note.isNotBlank() || review != null, modifier = Modifier.fillMaxWidth()) { Text("保存记录") }
 }
 
 @Composable
-private fun V7Judgment(judgment: LinkedHashMap<String, String>) {
-    V7Section("判断框架") {
-        judgment.forEach { (key, value) -> V7Sub(key, value) }
-    }
-}
-
-@Composable
-private fun V7RecordsPage(modifier: Modifier, recordsRaw: String) {
-    val records = recordsRaw.split("\u001E").filter(String::isNotBlank)
+private fun V7RecordsPage(
+    modifier: Modifier, records: List<String>, onComplete: (SavedForecast, String, EventReview?) -> Unit
+) {
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        item { Text("应象记录", fontSize = 27.sp, fontWeight = FontWeight.Bold); Text("原始判断、实际事件和校正分开保存。", fontSize = 13.sp, color = Color.Gray) }
-        if (records.isEmpty()) item { V7Section("还没有记录") { Text("保存一次实际事件后显示。") } }
-        else items(records) { record -> V7Section(record.lineSequence().firstOrNull().orEmpty()) { Text(record.substringAfter("\n", record), lineHeight = 20.sp) } }
+        item { Text("历史记录", fontSize = 27.sp, fontWeight = FontWeight.Bold) }
+        if (records.isEmpty()) item { V7Section("还没有记录") { Text("先在取象页保存一条推测。") } }
+        else items(records) { record ->
+            val saved = remember(record) { SavedForecast.pending(record) }
+            val body = saved?.original() ?: record
+            var expanded by rememberSaveable(record) { mutableStateOf(false) }
+            V7Section(body.lineSequence().firstOrNull().orEmpty()) {
+                val lines = body.lineSequence()
+                val preview = lines.filter { it.startsWith("【方向】") || it.startsWith("【具体事项】") || it.startsWith("【人话结论】") }
+                    .joinToString("\n")
+                if (preview.isNotEmpty()) Text(preview, lineHeight = 20.sp)
+                if (saved != null) Text("待核对", fontSize = 13.sp, color = GREEN_V7)
+                else lines.lastOrNull { it.startsWith("核对结果　") }?.let { Text(it, fontSize = 13.sp) }
+                OutlinedButton(onClick = { expanded = !expanded }) {
+                    Text(if (expanded) "收起" else if (saved != null) "核对这条推测" else "查看详情")
+                }
+                if (expanded) {
+                    Text(lines.drop(1).filterNot { it in preview.lines() }.joinToString("\n"), lineHeight = 20.sp)
+                    if (saved != null) {
+                        var review by rememberSaveable(record) { mutableStateOf<EventReview?>(null) }
+                        var note by rememberSaveable(record) { mutableStateOf("") }
+                        ReviewForm(saved.plain.matter, review, { review = it }, note, { note = it }) {
+                            onComplete(saved, note.trim(), review)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -434,34 +461,6 @@ private fun V7SettingsPage(
         snapshot?.let { item { V7Section("本命预览") { V7Pillars(it.natal) } } }
         item { Button(onClick = onSave, modifier = Modifier.fillMaxWidth(), enabled = birthText.isNotBlank()) { Text("保存本命") } }
     }
-}
-
-private object V7RecordBuilder {
-    fun build(date: String, reading: StructuredReading, actual: String, calibration: StructuredCalibration): String = buildString {
-        appendLine(date)
-        appendLine("§ORIGINAL｜范围=${reading.scope.label}")
-        appendLine("【人话结论】${reading.plain.headline}｜${reading.plain.prediction}")
-        appendLine("【直接依据】${reading.plain.reason}")
-        appendLine("【核心】${reading.conclusion}")
-        appendLine("【天干】${reading.stemConclusion}")
-        appendLine("【地支】${reading.branchConclusion}")
-        appendLine("【逐层】")
-        reading.layers.forEach { layer ->
-            appendLine("${layer.order}.${layer.label}${layer.ganZhi}｜${layer.synthesis}")
-            layer.branchRelations.forEach { appendLine("- ${it.targetLabels.joinToString("、")}:${it.relation}") }
-            layer.structures.forEach { appendLine("- ${it.relation}") }
-        }
-        appendLine("【宫位】${reading.palaces.joinToString("；") { "${it.pillar}${it.level}" }}")
-        appendLine("【综合应事】${reading.events.joinToString("；") { "${it.title}${it.level}" }}")
-        appendLine("【场景翻译】${reading.scenes.joinToString("；") { "${it.title}${it.level}｜${it.phase}｜${it.candidates.joinToString("、")}" }}")
-        appendLine("【领域】${reading.domains.joinToString("；") { "${it.domain}${it.level}" }}")
-        appendLine("【预测前记忆】${reading.memoryBefore}")
-        appendLine("§ACTUAL")
-        appendLine(actual)
-        appendLine("§CALIBRATION")
-        appendLine("${calibration.result}｜${calibration.text}")
-        appendLine(calibration.memoryAfter)
-    }.trimEnd()
 }
 
 @Composable
