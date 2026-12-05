@@ -85,11 +85,11 @@ object StructuredAnalysisEngine {
         val natal: Boolean
     )
 
-    private val ganElement = mapOf(
+    internal val ganElement = mapOf(
         "甲" to "木", "乙" to "木", "丙" to "火", "丁" to "火", "戊" to "土",
         "己" to "土", "庚" to "金", "辛" to "金", "壬" to "水", "癸" to "水"
     )
-    private val zhiElement = mapOf(
+    internal val zhiElement = mapOf(
         "子" to "水", "丑" to "土", "寅" to "木", "卯" to "木", "辰" to "土", "巳" to "火",
         "午" to "火", "未" to "土", "申" to "金", "酉" to "金", "戌" to "土", "亥" to "水"
     )
@@ -99,8 +99,8 @@ object StructuredAnalysisEngine {
         "午" to listOf("丁", "己"), "未" to listOf("己", "丁", "乙"), "申" to listOf("庚", "壬", "戊"),
         "酉" to listOf("辛"), "戌" to listOf("戊", "辛", "丁"), "亥" to listOf("壬", "甲")
     )
-    private val generates = mapOf("木" to "火", "火" to "土", "土" to "金", "金" to "水", "水" to "木")
-    private val controls = mapOf("木" to "土", "土" to "水", "水" to "火", "火" to "金", "金" to "木")
+    internal val generates = mapOf("木" to "火", "火" to "土", "土" to "金", "金" to "水", "水" to "木")
+    internal val controls = mapOf("木" to "土", "土" to "水", "水" to "火", "火" to "金", "金" to "木")
 
     private fun pair(a: String, b: String) = listOf(a, b).sorted().joinToString("")
 
@@ -110,6 +110,8 @@ object StructuredAnalysisEngine {
     private val chong = setOf(pair("子", "午"), pair("丑", "未"), pair("寅", "申"), pair("卯", "酉"), pair("辰", "戌"), pair("巳", "亥"))
     private val hai = setOf(pair("子", "未"), pair("丑", "午"), pair("寅", "巳"), pair("卯", "辰"), pair("申", "亥"), pair("酉", "戌"))
     private val po = setOf(pair("子", "酉"), pair("丑", "辰"), pair("寅", "亥"), pair("卯", "午"), pair("巳", "申"), pair("未", "戌"))
+    internal fun branchesClash(a: String, b: String) = pair(a, b) in chong
+
     private val pairXing = setOf(
         pair("寅", "巳"), pair("巳", "申"), pair("寅", "申"),
         pair("丑", "戌"), pair("戌", "未"), pair("丑", "未"), pair("子", "卯")
@@ -359,14 +361,18 @@ object StructuredAnalysisEngine {
     private data class Clue(val text: String, val origin: Origin, val theme: String) {
         val vote get() = (if (origin == Origin.NATAL_ROOT) Origin.NATAL_STEM else origin) to theme
     }
-    private data class Influence(val name: String, val group: String, val lost: Boolean = false)
+    private data class Influence(val name: String, val group: String, val lost: Boolean = false, val observation: String? = null)
     private data class SubjectPath(
         val subject: Subject, val pillar: String, val group: String, val themes: Set<String>,
         val strength: Int, val confirmations: Int, val supported: Boolean, val visible: Boolean,
         val clash: Boolean, val joined: Boolean, val relation: String, val reasons: List<String>,
-        val current: Influence, val additional: List<Influence>, val earlier: Influence?
+        val current: Influence, val additional: List<Influence>, val earlier: Influence?, val change: PathChange
     )
-    private val subjectOrder = compareBy<SubjectPath>({ it.supported }, { it.strength }, { it.confirmations }, { it.visible })
+    private val subjectOrder = compareBy<SubjectPath>(
+        { it.supported || it.change.size >= ChangeSize.SUPPORT && it.confirmations > 0 },
+        { it.change.size }, { it.change.changes.any { effect -> effect.atPillar && effect.size == it.change.size } },
+        { it.change.sourceActive || it.change.changes.isNotEmpty() },
+        { it.strength }, { it.confirmations }, { it.visible })
 
     private fun bestPaths(paths: List<SubjectPath>): List<SubjectPath> {
         val top = paths.maxWithOrNull(subjectOrder) ?: return emptyList()
@@ -382,27 +388,43 @@ object StructuredAnalysisEngine {
         val current = layers.lastOrNull()?.takeIf { it.label == scope.label }
             ?: return unresolved("缺少${scope.label}干支。")
         val earlier = layers.dropLast(1).asReversed()
-        val paths = snapshot.natal.flatMap { subjectPaths(snapshot, scope, current, earlier, it) }
+        val dynamics = ChartDynamics.compare(snapshot, layers)
+        val elements = ganElement.values.distinct().associateBy { elementTenGodGroup(snapshot.dayMaster, it) }
+        val paths = snapshot.natal.flatMap { subjectPaths(snapshot, scope, current, earlier, it, dynamics, elements) }
         if (paths.isEmpty()) return unresolved("${current.label}${current.ganZhi}与本命四柱没有可用的直接关系。")
 
         // Select subjects before looking at examples or past corrections. The existence of a
         // stock example must never decide which part of life, or which outcome, we display.
         val leaders = bestPaths(paths)
+        val prior = earlier.firstOrNull()
+        if (prior?.ganZhi == current.ganZhi && leaders.all { it.change.size == ChangeSize.CONTINUING }) {
+            val wider = AnalysisScope.entries.find { it.label == prior.label }
+            if (wider != null) {
+                val previous = buildPlainReading(snapshot, wider, layers.dropLast(1), ReadingHistory(""))
+                val continuation = "${current.label}${current.ganZhi}与${prior.label}相同，原有判断延续。"
+                return PlainReading(previous.directions, null, "$continuation\n${previous.reason}", outlooks =
+                    previous.outlooks.map { it.copy(summary = listOf(continuation, it.summary).filter(String::isNotBlank).distinct().joinToString(" ")) })
+            }
+        }
         val bySubject = leaders.groupBy { it.subject }.toSortedMap(compareBy { it.title })
         val evidence = leaders.sortedBy { it.pillar + it.group }.flatMap { it.reasons }.distinct().joinToString("。", postfix = "。")
         if (bySubject.size > 2) return unresolved("有三个以上同样有依据的方向，分不出哪件为主。\n$evidence")
 
-        val balance = NatalSupport.assess(snapshot)
-        val outlooks = bySubject.map { (subject, group) -> judge(subject, group, balance) }
-        val reasons = (listOf(evidence, balance.reason) + outlooks.map { it.note }).distinct().joinToString("\n")
+        val balance = dynamics.balanceAtEntry(ganElement.getValue(snapshot.dayMaster))
+        val outlooks = bySubject.map { (subject, group) -> judge(subject, group, balance, snapshot.dayMaster) }
+        val notes = outlooks.map { it.note }
+        val remaining = leaders.flatMap { it.change.changes }.map { it.reason }.distinct().filterNot { fact -> notes.any { fact in it } }
+        val reasons = (listOf(evidence, balance.reason) + remaining + notes).distinct().joinToString("\n")
         val reading = PlainReading(bySubject.keys.map { it.title }, null, reasons, outlooks = outlooks)
         if (bySubject.size != 1 || scope == AnalysisScope.YEAR) return reading
 
         // Only examples for the chosen subject can be considered. A one-off errand is not an
         // annual forecast. A monthly example also needs a coarser period on this subject.
-        val examples = leaders.filter { it.supported && (scope != AnalysisScope.MONTH || it.earlier?.group in it.themes) }
+        val examples = leaders.filter { it.supported && it.change.size != ChangeSize.CONTINUING &&
+            (it.change.sourceActive || it.change.changes.isNotEmpty()) &&
+            (scope != AnalysisScope.MONTH || it.earlier?.group in it.themes) }
             .mapNotNull { path -> exampleFor(path)?.let { action ->
-                action to "subject-v1:${path.pillar}:${path.group}:${path.relation}:$action"
+                action to "natal-v1:${path.pillar}:${path.group}:${path.relation}:$action"
             } }
             .distinct().filterNot { history.repeatedMiss(it.second) }
             .groupBy({ it.first }, { it.second })
@@ -415,22 +437,37 @@ object StructuredAnalysisEngine {
         }
     }
 
-    private fun judge(subject: Subject, paths: List<SubjectPath>, balance: NatalSupport): TopicOutlook {
+    private fun judge(subject: Subject, paths: List<SubjectPath>, balance: NatalSupport, dayMaster: String): TopicOutlook {
         fun result(kind: Fortune, text: String, summary: String = "") = TopicOutlook(subject.title, kind, text, summary)
+        if (paths.all { it.change.size == ChangeSize.CONTINUING }) {
+            return result(Fortune.UNCLEAR, "此前已有同样的作用，本期未见新的支撑变化。", "与前一时段相同，吉凶未见新的变化。")
+        }
         if (balance.strong == null) return result(Fortune.UNCLEAR, "这张盘用扶抑法分不清吉凶。")
-        if (paths.none { it.supported || it.strength >= 3 }) {
+        if (paths.none { it.supported || it.change.size >= ChangeSize.SUPPORT || it.strength >= 3 }) {
             return result(Fortune.UNCLEAR, "本期对这件事的作用太弱，分不清有利还是不利。")
         }
         fun helps(effect: Influence) = balance.favorable(effect.group) != effect.lost
         fun explain(effect: Influence): String {
+            effect.observation?.let { return it + if (helps(effect)) "，对这件事有利" else "，对这件事不利" }
             val verb = if (effect.lost) "受冲受制" else "起作用"
             return "${effect.name}的${effect.group}$verb，${if (helps(effect)) "对本命有利" else "对本命不利"}"
         }
         val judgments = paths.sortedBy { it.pillar + it.group }.map { path ->
             // Compare period influences only when they reach the same pillar and refer to
             // this subject. A clash alone says nothing about whether change is beneficial.
-            val samePeriod = (listOf(path.current) + path.additional).distinctBy { it.group to it.lost }
-            val effects = samePeriod + listOfNotNull(path.earlier?.takeIf { it.group in path.themes })
+            val actual = path.change.changes
+            val effects = if (actual.isNotEmpty()) {
+                // Judge what became stronger or weaker at the natal recipient. A helper being
+                // restrained is different from a new, unrooted helper simply failing to act.
+                val main = actual.maxOf { it.size }
+                actual.filter { it.size == main }.map { Influence(path.current.name, elementTenGodGroup(dayMaster, it.element), !it.grows, it.reason) }
+                    .distinctBy { it.group to it.lost }
+            } else {
+                val additions = path.additional.filter { it.group != path.group || path.change.sourceActive }
+                (listOfNotNull(path.current.takeIf { path.change.sourceActive }) + additions)
+                    .distinctBy { it.group to it.lost }
+            }
+            if (effects.isEmpty()) return result(Fortune.UNCLEAR, path.change.basis.ifEmpty { "这件事在本期缺少能起作用的条件。" })
             val signs = effects.map(::helps).distinct()
             val kind = when {
                 signs.size > 1 -> Fortune.MIXED
@@ -451,7 +488,7 @@ object StructuredAnalysisEngine {
                     "食伤" -> "表达和作品"
                     else -> "与人分工"
                 }
-                if (effect.lost) return if (helps(effect)) "原来在${theme}上的压力减轻" else "原来在${theme}上的有利条件受影响"
+                if (effect.lost) return if (helps(effect)) "${theme}方面的压力减轻" else "${theme}方面少了一份支持"
                 val time = when {
                     effect.name.startsWith("大运") -> "较长时间看，"
                     effect.name.startsWith("流年") -> "当年"
@@ -466,14 +503,17 @@ object StructuredAnalysisEngine {
         return result(agreed, effects.joinToString("。", postfix = "。", transform = ::explain), summary)
     }
 
-    private fun earlierContact(layer: StructuredLayer, pillar: String): InteractionEvidence? =
+    private fun earlierContact(layer: StructuredLayer, pillar: String, currentBranch: InteractionEvidence? = null): InteractionEvidence? =
         layer.branchRelations.firstOrNull {
-            pillar in it.targetLabels && ("冲" in it.relation.split("＋") || it.relation == "六合")
+            pillar in it.targetLabels && ("冲" in it.relation.split("＋") || it.relation == "六合" ||
+                currentBranch != null && it.sourceSymbol == currentBranch.sourceSymbol && it.relation == currentBranch.relation &&
+                    it.relation.split("＋").any { type -> type in setOf("破", "刑", "害") })
         } ?: layer.structures.firstOrNull { it.resultElement != null && pillar in it.targetLabels }
         ?: layer.stemRelations.firstOrNull { pillar in it.targetLabels && (it.directConflict || "天干合" in it.relation) }
 
     private fun subjectPaths(
-        snapshot: AnalysisSnapshot, scope: AnalysisScope, current: StructuredLayer, earlier: List<StructuredLayer>, pillar: PillarView
+        snapshot: AnalysisSnapshot, scope: AnalysisScope, current: StructuredLayer, earlier: List<StructuredLayer>, pillar: PillarView,
+        dynamics: ChartDynamics, elements: Map<String, String>
     ): List<SubjectPath> {
         val branch = current.branchRelations.firstOrNull { pillar.label in it.targetLabels }
         val stem = current.stemRelations.firstOrNull {
@@ -481,7 +521,9 @@ object StructuredAnalysisEngine {
         }
         val formations = current.structures.filter { it.resultElement != null && pillar.label in it.targetLabels }
         val penalties = current.structures.filter { it.directConflict && pillar.label in it.targetLabels && "三刑" in it.relation }
-        if (branch == null && stem == null && formations.isEmpty() && penalties.isEmpty()) return emptyList()
+        if (branch == null && stem == null && formations.isEmpty() && penalties.isEmpty()) {
+            return indirectPath(pillar, current, earlier, dynamics, elements, snapshot.gender)
+        }
         val relations = branch?.relation.orEmpty().split("＋")
         val clash = "冲" in relations
         val joined = "六合" in relations && "破" !in relations && "刑" !in relations
@@ -502,6 +544,14 @@ object StructuredAnalysisEngine {
         val formed = formations.groupBy { elementTenGodGroup(snapshot.dayMaster, it.resultElement!!) }
         formed.forEach { (group, hits) -> sources.putIfAbsent(group, "${hits.first().relation}对应$group") }
 
+        // A period can damage or restore a natal role different from the one on its own stem.
+        // Look up that local change directly before assigning the subject.
+        val localRoles = (pillar.hiddenTenGod + listOfNotNull(pillar.tenGod.takeIf { pillar.label != "日柱" })).distinct()
+        val affected = localRoles.map(::godGroup).distinct().filter { group ->
+            val change = dynamics.assess(pillar, setOf(elements.getValue(group)), elements.getValue(visible), false, true)
+            change.changes.any { it.atPillar }
+        }.toSet()
+
         val context = mutableMapOf<String, MutableList<Clue>>()
         fun addClue(group: String, text: String, origin: Origin) {
             context.getOrPut(group) { mutableListOf() }.add(Clue(text, origin, group))
@@ -510,9 +560,12 @@ object StructuredAnalysisEngine {
         pillar.hiddenTenGod.firstOrNull()?.let { root ->
             addClue(godGroup(root), "${pillar.zhi}中主气为$root", Origin.NATAL_ROOT)
         }
-        val echo = earlier.firstNotNullOfOrNull { layer -> earlierContact(layer, pillar.label)?.let { layer to it } }
-        if (echo != null) {
-            val (period, contact) = echo
+        val echoes = earlier.mapNotNull { layer -> earlierContact(layer, pillar.label, branch)?.let { layer to it } }
+        val independentEcho = echoes.firstOrNull { (period, _) ->
+            period.ganZhi != current.ganZhi && dynamics.activeBefore(ganElement.getValue(period.ganZhi.first().toString()))
+        }
+        if (independentEcho != null) {
+            val (period, contact) = independentEcho
             addClue(godGroup(period.tenGod),
                 "${period.label}${period.ganZhi}也作用于${pillar.label}（${contact.relation}），天干为${period.tenGod}", Origin.EARLIER)
         }
@@ -522,6 +575,8 @@ object StructuredAnalysisEngine {
                 sources.putIfAbsent(group, "${current.label}地支${sourceZhi}中主气为$mainQi")
             }
         }
+        val periodGroups = sources.keys.toSet()
+        for (group in affected) sources.putIfAbsent(group, "${pillar.label}本身受影响的部分为$group")
         val contactText = buildList {
             if (branch != null) add("${name}与${pillar.label}${pillar.ganZhi}的地支关系为${branch.relation}")
             if (stem != null) add("${name}与${pillar.label}${pillar.ganZhi}的天干关系为${stem.relation}")
@@ -531,23 +586,17 @@ object StructuredAnalysisEngine {
             }
         }
         val relation = (formations.map { it.relation } + listOfNotNull(branch?.relation, stem?.relation)).sorted().joinToString("/")
-        val additions = formed.map { (group, hits) -> Influence(hits.first().relation, group) }.toMutableList()
-        val incomingElement = zhiElement[sourceZhi]
-        val targetElement = zhiElement[pillar.zhi]
-        // A clash can weaken its target here only when the incoming element controls it
-        // and has independent seasonal or earlier support. Never assign a sign to 冲 itself.
-        val seasonalElement = zhiElement[snapshot.natal.single { it.label == "月柱" }.zhi]
-        val earlierElement = echo?.first?.ganZhi?.last()?.toString()?.let(zhiElement::get)
-        if (clash && controls[incomingElement] == targetElement && incomingElement in listOf(seasonalElement, earlierElement)) {
-            additions += Influence(pillar.label + pillar.ganZhi, elementTenGodGroup(snapshot.dayMaster, targetElement!!), lost = true)
-        }
-        val earlierInfluence = echo?.first?.let { Influence(it.label + it.ganZhi, godGroup(it.tenGod)) }
+        val additions = formed.map { (group, hits) -> Influence(hits.first().relation, group) }
+        val earlierInfluence = independentEcho?.first?.let { Influence(it.label + it.ganZhi, godGroup(it.tenGod)) }
         return sources.flatMap { (group, source) ->
             fun independent(clue: Clue): Boolean =
                 !(clue.origin == Origin.NATAL_ROOT && group in formed && group != visible && clue.theme == group)
             val same = context[group].orEmpty().filter(::independent).toMutableList()
             if (group == visible) formed[group]?.firstOrNull()?.let { same.add(Clue(it.relation, Origin.GROUP, group)) }
             val paired = context.mapNotNull { (other, clues) ->
+                if (group !in periodGroups && other !in affected && other !in periodGroups && other != earlierInfluence?.group) {
+                    return@mapNotNull null
+                }
                 val subject = pairedSubject(pillar.label, group, other, context.keys, earlierInfluence?.group)
                     ?: return@mapNotNull null
                 val procedure = if (subject == Subject.EXPENSE_REVIEW) context["官杀"].orEmpty() else emptyList()
@@ -561,17 +610,27 @@ object StructuredAnalysisEngine {
                 val clues = evidence.distinct()
                 val origins = clues.map { it.origin }.toSet()
                 val supported = when {
+                    group in affected -> true
                     clues.isEmpty() -> false
                     strength >= 3 -> true
                     strength == 2 -> (branch != null && stem != null) || Origin.EARLIER in origins ||
                         (friction && (Origin.NATAL_STEM in origins || group == visible && Origin.NATAL_ROOT in origins)) ||
                         (stem != null && Origin.NATAL_ROOT in origins)
-                    else -> Origin.EARLIER in origins && echo?.first?.ganZhi != current.ganZhi
+                    else -> Origin.EARLIER in origins
                 }
                 val themes = setOf(group) + clues.map { it.theme }
-                val repeatedClash = echo?.second?.relation?.split("＋")?.contains("冲") == true
+                val repeatedClash = independentEcho?.second?.relation?.split("＋")?.contains("冲") == true
                 val travel = longPeriod && supported && clash && sourceZhi == travelBranch(birthYearBranch)
+                val repeats = earlier.any { prior ->
+                    val sameBranch = branch != null && prior.ganZhi.last() == current.ganZhi.last() &&
+                        prior.branchRelations.any { pillar.label in it.targetLabels && it.relation == branch.relation }
+                    val sameStem = stem != null && prior.ganZhi.first() == current.ganZhi.first() &&
+                        prior.stemRelations.any { pillar.label in it.targetLabels && it.relation == stem.relation }
+                    (branch == null || sameBranch) && (stem == null || sameStem) && (sameBranch || sameStem)
+                } && formations.isEmpty()
+                val change = dynamics.assess(pillar, themes.map(elements::getValue).toSet(), elements.getValue(group), repeats, true)
                 val contextual = when {
+                    change.size == ChangeSize.CONTINUING -> subject
                     subject == Subject.LOVE && clash -> Subject.LOVE_CHANGE
                     travel && pillar.label == "日柱" && subject == Subject.HOME -> Subject.HOME_MOVE
                     travel && pillar.label == "月柱" && themes.any { it == "印" || it == "官杀" } &&
@@ -587,9 +646,38 @@ object StructuredAnalysisEngine {
                 }
                 SubjectPath(contextual, pillar.label, group, themes,
                     strength, clues.distinctBy { it.vote }.size, supported, group == visible, clash, joined, relation,
-                    (contactText + source + clues.map { it.text } + movement).distinct(), Influence(name, group), additions, earlierInfluence)
+                    (contactText + source + clues.map { it.text } + movement + listOfNotNull(change.basis.ifEmpty { null })).distinct(), Influence(name, group), additions, earlierInfluence, change)
             }
         }
+    }
+
+    private fun indirectPath(
+        pillar: PillarView, current: StructuredLayer, earlier: List<StructuredLayer>, dynamics: ChartDynamics,
+        elements: Map<String, String>, gender: Int
+    ): List<SubjectPath> {
+        // Trace a change through a previous carrier only if that carrier itself changed
+        // and a natal dependency at its old destination changed too.
+        val native = listOfNotNull(pillar.tenGod.takeIf { pillar.label != "日柱" }, pillar.hiddenTenGod.firstOrNull())
+            .map(::godGroup).distinct()
+        return earlier.flatMap { prior ->
+            val hit = earlierContact(prior, pillar.label) ?: return@flatMap emptyList()
+            val bridges = (current.stemRelations + current.branchRelations).filter { edge ->
+                prior.label in edge.targetLabels && (edge.directConflict || edge.plane == "天干" && "克" in edge.relation)
+            }
+            bridges.flatMap bridge@{ edge ->
+                val carrier = dynamics.changedCarrierElement(prior.label, edge.plane) ?: return@bridge emptyList()
+                native.mapNotNull { group ->
+                    val element = elements.getValue(group)
+                    if (carrier != element && generates[carrier] != element && controls[carrier] != element) return@mapNotNull null
+                    val change = dynamics.assess(pillar, setOf(element), carrier, false, false)
+                    if (change.size != ChangeSize.DEPENDENCY || !dynamics.dependsOnPrior(prior.label, pillar, element, change)) return@mapNotNull null
+                    val subject = baseSubject(pillar.label, group, gender, false)
+                    val reason = "${current.label}${current.ganZhi}与${prior.label}${prior.ganZhi}发生${edge.relation}。${prior.label}原先通过${hit.relation}作用于${pillar.label}"
+                    SubjectPath(subject, pillar.label, group, setOf(group), 0, 1, false, false, false, false,
+                        edge.relation, listOf(reason), Influence(prior.label + prior.ganZhi, group), emptyList(), null, change)
+                }
+            }
+        }.distinct()
     }
 
     private val changeableWork = setOf(Subject.RESPONSIBILITY, Subject.STUDY, Subject.QUALIFICATION,
