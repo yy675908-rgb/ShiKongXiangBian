@@ -7,8 +7,14 @@ data class StructuredCalibration(
     val actualDomains: List<String>,
     val text: String,
     val memoryAfter: String,
-    val memoryRaw: String
-)
+    val memoryRaw: String,
+    val topicResults: List<String> = emptyList()
+) {
+    val reviewSummary get() = if (topicResults.isEmpty()) result else
+        (topicResults + listOfNotNull(result.takeIf { it in EventReview.entries.map(EventReview::label) }?.let { "具体事项：$it" })).joinToString("。")
+}
+
+internal data class TopicReview(val topic: String, val matches: Boolean, val actual: Fortune? = null)
 
 enum class EventReview(val label: String) {
     HAPPENED("发生了"), MISSED("没发生"), UNKNOWN("说不清")
@@ -43,7 +49,8 @@ object StructuredCalibrationEngine {
         actualEvent: String,
         memoryRaw: String,
         review: EventReview? = null,
-        reviewedAt: LocalDateTime = LocalDateTime.now()
+        reviewedAt: LocalDateTime = LocalDateTime.now(),
+        topics: List<TopicReview> = emptyList()
     ): StructuredCalibration {
         val plain = saved.plain
         val actual = classifyActual(actualEvent)
@@ -61,7 +68,17 @@ object StructuredCalibrationEngine {
         ).joinToString("|")
         val updated = if (memoryRaw.isBlank()) row else memoryRaw.trimEnd() + "\n" + row
         val after = history(updated, saved.signature, saved.period + 1, reviewedAt).summary
-        return StructuredCalibration(result, actual.toList(), text, after, updated)
+        val topicResults = plain.outlooks.filter { it.topic.isNotEmpty() }.mapNotNull { forecast ->
+            val check = topics.singleOrNull { it.topic == forecast.topic } ?: return@mapNotNull null
+            val area = if (check.matches) "方向相符" else "方向不符"
+            val observed = check.actual?.takeIf { check.matches && it != Fortune.UNCLEAR && forecast.fortune != Fortune.UNCLEAR }
+            val verdict = if (observed == null) "" else {
+                val match = if (forecast.fortune == observed) "吉凶相符" else "吉凶不符"
+                "，$match（实际${observed.label}）"
+            }
+            "${forecast.topic}：$area$verdict"
+        }
+        return StructuredCalibration(result, actual.toList(), text, after, updated, topicResults)
     }
 
     private fun identity(signature: String): String {
