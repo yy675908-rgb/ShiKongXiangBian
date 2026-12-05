@@ -112,8 +112,6 @@ private fun V7App(
     var sect by rememberSaveable { mutableIntStateOf(savedSect) }
     var scopeIndex by rememberSaveable { mutableIntStateOf(savedScope.coerceIn(0, AnalysisScope.entries.lastIndex)) }
     var dateText by rememberSaveable { mutableStateOf(LocalDateTime.now().format(FMT_V7)) }
-    var actualText by rememberSaveable(birthText, gender, sect, dateText, scopeIndex) { mutableStateOf("") }
-    var review by rememberSaveable(birthText, gender, sect, dateText, scopeIndex) { mutableStateOf<EventReview?>(null) }
     var recordsRaw by remember { mutableStateOf(savedRecords) }
     var memoryRaw by remember { mutableStateOf(savedMemory) }
     var lastCorrection by rememberSaveable(birthText, gender, sect, dateText, scopeIndex) { mutableStateOf("") }
@@ -143,8 +141,8 @@ private fun V7App(
             it.signature == reading?.signature && it.period == reading.period
         }
     }
-    fun complete(saved: SavedForecast, note: String, outcome: EventReview?): StructuredCalibration {
-        val result = StructuredCalibrationEngine.calibrate(saved, note, memoryRaw, outcome)
+    fun complete(saved: SavedForecast, note: String, outcome: EventReview?, topics: List<TopicReview>): StructuredCalibration {
+        val result = StructuredCalibrationEngine.calibrate(saved, note, memoryRaw, outcome, topics = topics)
         recordsRaw = ReadingRecords.complete(entries, saved, note, result)
         memoryRaw = result.memoryRaw
         onSaveEntries(recordsRaw, memoryRaw)
@@ -181,24 +179,18 @@ private fun V7App(
                         onSaveEntries(recordsRaw, memoryRaw)
                     }
                 },
-                review = review,
-                onReview = { review = it },
                 onOpenSettings = { tab = 2 },
-                actualText = actualText,
-                onActualText = { actualText = it },
                 lastCorrection = lastCorrection,
                 lastMemoryAfter = lastMemoryAfter,
-                onSaveAndCalibrate = {
-                    if (reading != null && (actualText.isNotBlank() || review != null)) {
-                        val calibration = complete(pinned ?: capture(reading), actualText.trim(), review)
-                        lastCorrection = "已保存 · ${calibration.result}"
+                onSaveAndCalibrate = { note, event, topics ->
+                    if (reading != null) {
+                        val calibration = complete(pinned ?: capture(reading), note, event, topics)
+                        lastCorrection = "已保存 · ${calibration.reviewSummary}"
                         lastMemoryAfter = calibration.memoryAfter
-                        actualText = ""
-                        review = null
                     }
                 }
             )
-            1 -> V7RecordsPage(Modifier.padding(padding), entries) { saved, note, outcome -> complete(saved, note, outcome) }
+            1 -> V7RecordsPage(Modifier.padding(padding), entries) { saved, note, event, topics -> complete(saved, note, event, topics) }
             else -> V7SettingsPage(
                 modifier = Modifier.padding(padding),
                 birthText = birthText,
@@ -228,14 +220,10 @@ private fun V7AnalysisPage(
     inputError: String,
     pinned: SavedForecast?,
     onPin: () -> Unit,
-    review: EventReview?,
-    onReview: (EventReview) -> Unit,
     onOpenSettings: () -> Unit,
-    actualText: String,
-    onActualText: (String) -> Unit,
     lastCorrection: String,
     lastMemoryAfter: String,
-    onSaveAndCalibrate: () -> Unit
+    onSaveAndCalibrate: (String, EventReview?, List<TopicReview>) -> Unit
 ) {
     var showDetails by rememberSaveable(reading?.signature) { mutableStateOf(false) }
     LazyColumn(
@@ -281,7 +269,7 @@ private fun V7AnalysisPage(
             }
             item {
                 V7Section("核对实际情况") {
-                    ReviewForm(plain.matter, review, onReview, actualText, onActualText, onSaveAndCalibrate)
+                    ReviewForm(plain, reading.signature + dateText, onSaveAndCalibrate)
                     if (lastCorrection.isNotBlank()) {
                         Text(lastCorrection, lineHeight = 20.sp)
                         Text(lastMemoryAfter, fontSize = 13.sp, color = Color.Gray)
@@ -295,13 +283,17 @@ private fun V7AnalysisPage(
 @Composable
 private fun V7Plain(plain: PlainReading, pinned: Boolean, onPin: () -> Unit) {
     V7Section("本次推测") {
-        if (plain.directions.isNotEmpty()) {
-            Text(plain.headline, fontSize = 19.sp, fontWeight = FontWeight.Bold, color = GREEN_V7, lineHeight = 26.sp)
-            Spacer(Modifier.height(8.dp))
-        }
-        Text(plain.prediction, fontSize = 16.sp, lineHeight = 24.sp)
-        if (plain.alternatives.isNotEmpty() && plain.limit != null) {
-            Text(plain.limit, fontSize = 13.sp, color = Color.Gray)
+        if (plain.outlooks.isEmpty()) {
+            if (plain.directions.isNotEmpty()) Text(plain.headline, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+            Text(plain.prediction, lineHeight = 24.sp)
+            if (plain.alternatives.isNotEmpty()) plain.limit?.let { Text(it, fontSize = 13.sp) }
+        } else {
+            for (outlook in plain.outlooks) {
+                val line = if (outlook.topic.isEmpty()) "事情和吉凶都分不清" else outlook.line
+                Text(line, fontSize = 19.sp, fontWeight = FontWeight.Bold, color = INK_V7, lineHeight = 27.sp)
+                if (outlook.summary.isNotEmpty()) Text(outlook.summary, lineHeight = 22.sp)
+            }
+            if (plain.matter != null || plain.alternatives.isNotEmpty()) Text(plain.prediction, lineHeight = 24.sp)
         }
         if (pinned) Text("已保存，可在记录页核对。", fontSize = 13.sp, color = Color.Gray)
         else OutlinedButton(onClick = onPin) { Text("先保存这条推测") }
@@ -390,25 +382,61 @@ private fun V7Palaces(palaces: List<PalaceActivation>) {
 
 @Composable
 private fun ReviewForm(
-    matter: String?, review: EventReview?, onReview: (EventReview) -> Unit,
-    note: String, onNote: (String) -> Unit, onSave: () -> Unit
+    plain: PlainReading, formId: String, onSave: (String, EventReview?, List<TopicReview>) -> Unit
 ) {
-    if (matter != null) {
-        Text("“$matter”发生了吗？", fontSize = 14.sp)
+    val outlooks = plain.outlooks.filter { it.topic.isNotEmpty() }
+    // An old pinned forecast can disappear after review, revealing a new reading for the same date.
+    val topicsKey = outlooks.map { it.topic }
+    var note by rememberSaveable(formId, topicsKey) { mutableStateOf("") }
+    var event by rememberSaveable(formId, topicsKey) { mutableStateOf<EventReview?>(null) }
+    var matches by rememberSaveable(formId, topicsKey) { mutableStateOf(IntArray(outlooks.size) { -1 }) }
+    var outcomes by rememberSaveable(formId, topicsKey) { mutableStateOf(IntArray(outlooks.size) { -1 }) }
+    for ((index, forecast) in outlooks.withIndex()) {
+        Text("实际涉及“${forecast.topic}”吗？", fontSize = 14.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            EventReview.entries.forEach { option ->
-                FilterChip(selected = review == option, onClick = { onReview(option) }, label = { Text(option.label) })
+            listOf("不涉及", "涉及").forEachIndexed { choice, label ->
+                FilterChip(selected = matches[index] == choice, onClick = {
+                    matches = matches.copyOf().also { it[index] = if (matches[index] == choice) -1 else choice }
+                    outcomes = outcomes.copyOf().also { it[index] = -1 }
+                }, label = { Text(label) })
+            }
+        }
+        if (matches[index] == 1 && forecast.fortune != Fortune.UNCLEAR) {
+            Text("这件事实际怎么样？", fontSize = 14.sp)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("较顺利", "不顺利", "有好有坏").forEachIndexed { choice, label ->
+                    FilterChip(selected = outcomes[index] == choice, onClick = {
+                        outcomes = outcomes.copyOf().also { it[index] = if (outcomes[index] == choice) -1 else choice }
+                    }, label = { Text(label) })
+                }
             }
         }
     }
-    OutlinedTextField(note, onNote, Modifier.fillMaxWidth(), minLines = 2, label = { Text("实际发生了什么") })
+    if (plain.matter != null) {
+        Text("“${plain.matter}”发生了吗？", fontSize = 14.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            EventReview.entries.forEach { option ->
+                FilterChip(selected = event == option, onClick = { event = if (event == option) null else option }, label = { Text(option.label) })
+            }
+        }
+    }
+    OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth(), minLines = 2, label = { Text("实际发生了什么") })
     Spacer(Modifier.height(8.dp))
-    Button(onClick = onSave, enabled = note.isNotBlank() || review != null, modifier = Modifier.fillMaxWidth()) { Text("保存记录") }
+    Button(onClick = {
+        val reviews = outlooks.mapIndexedNotNull { index, forecast ->
+            if (matches[index] < 0) null else TopicReview(forecast.topic, matches[index] == 1, Fortune.entries.getOrNull(outcomes[index]))
+        }
+        onSave(note.trim(), event, reviews)
+        note = ""
+        event = null
+        matches = IntArray(outlooks.size) { -1 }
+        outcomes = IntArray(outlooks.size) { -1 }
+    }, enabled = note.isNotBlank() || event != null || matches.any { it >= 0 }, modifier = Modifier.fillMaxWidth()) { Text("保存记录") }
 }
 
 @Composable
 private fun V7RecordsPage(
-    modifier: Modifier, records: List<String>, onComplete: (SavedForecast, String, EventReview?) -> Unit
+    modifier: Modifier, records: List<String>, onComplete: (SavedForecast, String, EventReview?, List<TopicReview>) -> Unit
 ) {
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item { Text("历史记录", fontSize = 27.sp, fontWeight = FontWeight.Bold) }
@@ -419,7 +447,7 @@ private fun V7RecordsPage(
             var expanded by rememberSaveable(record) { mutableStateOf(false) }
             V7Section(body.lineSequence().firstOrNull().orEmpty()) {
                 val lines = body.lineSequence()
-                val preview = lines.filter { it.startsWith("【方向】") || it.startsWith("【具体事项】") || it.startsWith("【人话结论】") || it.startsWith("【并列推测】") }
+                val preview = lines.filter { it.startsWith("【吉凶】") || it.startsWith("【可能的事】") || it.startsWith("【方向】") || it.startsWith("【具体事项】") || it.startsWith("【人话结论】") || it.startsWith("【并列推测】") }
                     .joinToString("\n")
                 if (preview.isNotEmpty()) Text(preview, lineHeight = 20.sp)
                 if (saved != null) Text("待核对", fontSize = 13.sp, color = GREEN_V7)
@@ -430,10 +458,8 @@ private fun V7RecordsPage(
                 if (expanded) {
                     Text(lines.drop(1).filterNot { it in preview.lines() }.joinToString("\n"), lineHeight = 20.sp)
                     if (saved != null) {
-                        var review by rememberSaveable(record) { mutableStateOf<EventReview?>(null) }
-                        var note by rememberSaveable(record) { mutableStateOf("") }
-                        ReviewForm(saved.plain.matter, review, { review = it }, note, { note = it }) {
-                            onComplete(saved, note.trim(), review)
+                        ReviewForm(saved.plain, record) { note, event, topics ->
+                            onComplete(saved, note, event, topics)
                         }
                     }
                 }
