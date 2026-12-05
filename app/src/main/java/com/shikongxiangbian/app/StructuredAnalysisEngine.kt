@@ -347,10 +347,11 @@ object StructuredAnalysisEngine {
     }
 
     private enum class Subject(val title: String) {
+        MONEY("钱款收支"), LEARNING_PAPERS("学习或办手续"), EXPRESSION("表达或创作"),
         STUDY("学习与培训"), RESPONSIBILITY("工作或学业上的职责"), ASSESSMENT("工作或学业考核"),
         QUALIFICATION("考试或资格审核"), APPROVAL("工作审批"), DOCUMENTS("学业或工作手续"),
         WORK_MONEY("工作上的收支"), RECEIPTS("费用核对"), EXPENSE_REVIEW("费用审核"),
-        TEAM("团队分工"), PRESENTATION("汇报与展示"), FRIENDS("亲友往来"), SHARED_COST("共同开支"),
+        TEAM("团队分工"), PRESENTATION("汇报与展示"), FRIENDS("人际往来"), SHARED_COST("共同开支"),
         FAMILY_MONEY("家庭收支"), PERSONAL_PAPERS("个人手续"), HOME("日常生活"), LOVE("感情相处"),
         WRITING("写作与修改"), CREATION("个人作品"), COAUTHOR("合作创作"), PLAN("个人计划"),
         PLAN_COST("个人计划的开支"), WORK_CHANGE("岗位或工作安排有变"), STUDY_CHANGE("学业安排有变"),
@@ -629,7 +630,10 @@ object StructuredAnalysisEngine {
                     (branch == null || sameBranch) && (stem == null || sameStem) && (sameBranch || sameStem)
                 } && formations.isEmpty()
                 val change = dynamics.assess(pillar, themes.map(elements::getValue).toSet(), elements.getValue(group), repeats, true)
+                val singleRole = if (paired.isNotEmpty()) singleLocalRole(change, snapshot.dayMaster, clues, formed.keys.intersect(themes)) else null
+                val supportedSubject = singleRole?.let(::broadSubject) ?: subject
                 val contextual = when {
+                    singleRole != null -> supportedSubject
                     change.size == ChangeSize.CONTINUING -> subject
                     subject == Subject.LOVE && clash -> Subject.LOVE_CHANGE
                     travel && pillar.label == "日柱" && subject == Subject.HOME -> Subject.HOME_MOVE
@@ -644,11 +648,42 @@ object StructuredAnalysisEngine {
                     Subject.STUDY_CHANGE, Subject.WORK_CHANGE -> listOf("前一时段和本期都冲到月柱，取已有安排发生变化")
                     else -> emptyList()
                 }
+                val usedClues = if (singleRole == null) clues else clues.filter { it.theme == singleRole }
+                val explanation = buildList {
+                    addAll(contactText)
+                    add(source)
+                    addAll(usedClues.map { it.text })
+                    addAll(movement)
+                    if (singleRole != null) add("这处变化指向${contextual.title}")
+                    if (change.basis.isNotBlank()) add(change.basis)
+                }
                 SubjectPath(contextual, pillar.label, group, themes,
-                    strength, clues.distinctBy { it.vote }.size, supported, group == visible, clash, joined, relation,
-                    (contactText + source + clues.map { it.text } + movement + listOfNotNull(change.basis.ifEmpty { null })).distinct(), Influence(name, group), additions, earlierInfluence, change)
+                    strength, usedClues.distinctBy { it.vote }.size, supported, group == visible, clash, joined, relation,
+                    explanation.distinct(), Influence(name, group), additions, earlierInfluence, change)
             }
         }
+    }
+
+    /** A single local change supports a broad subject. A composite reading needs another role in play. */
+    private fun singleLocalRole(change: PathChange, dayMaster: String, clues: List<Clue>, formations: Set<String>): String? {
+        val strongest = change.changes.filter { it.size == change.size }
+        if (strongest.none { it.atPillar }) return null
+        val element = strongest.map { it.element }.distinct().singleOrNull() ?: return null
+        if (change.changes.any { it.atPillar && it.element != element }) return null
+        val role = elementTenGodGroup(dayMaster, element)
+        val hasSecondRole = formations.any { it != role } || clues.any {
+            it.theme != role && (it.origin == Origin.EARLIER || it.origin == Origin.GROUP)
+        }
+        return role.takeUnless { hasSecondRole }
+    }
+
+    private fun broadSubject(role: String): Subject = when (role) {
+        "财" -> Subject.MONEY
+        "比劫" -> Subject.FRIENDS
+        "印" -> Subject.LEARNING_PAPERS
+        "食伤" -> Subject.EXPRESSION
+        "官杀" -> Subject.RESPONSIBILITY
+        else -> error("未知十神类别：$role")
     }
 
     private fun indirectPath(

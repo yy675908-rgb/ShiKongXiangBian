@@ -88,7 +88,7 @@ class StructuredAnalysisEngineTest {
 
         assertNotEquals(monthHit.plain.headline, dayHit.plain.headline)
         assertEquals(listOf("费用核对"), monthHit.plain.directions)
-        assertEquals(listOf("家庭收支"), dayHit.plain.directions)
+        assertEquals(listOf("学习或办手续"), dayHit.plain.directions)
         assertNull(dayHit.plain.matter)
         assertTrue(monthHit.plain.reason.contains("月柱乙寅"))
         assertTrue(dayHit.plain.reason.contains("日柱丙寅"))
@@ -403,14 +403,14 @@ class StructuredAnalysisEngineTest {
 
     @Test
     fun sameYearClashAndDayMasterCanHaveOppositeOutcomesOnTheSameSubject() {
-        val target = LocalDateTime.of(2028, 2, 4, 17, 10)
+        val target = LocalDateTime.of(2029, 6, 9, 3, 10)
         fun read(birth: String, gender: Int) = StructuredAnalysisEngine.analyze(
             GanZhiEngine.snapshot(LocalDateTime.parse(birth), gender, target), target, AnalysisScope.YEAR, "").plain
-        val strong = read("2005-09-27T05:37", 1)
-        val weak = read("1997-01-12T04:29", 0)
+        val strong = read("1995-02-05T09:14", 0)
+        val weak = read("1968-10-24T22:37", 0)
         for (reading in listOf(strong, weak)) {
-            assertEquals(listOf("共同开支"), reading.directions)
-            assertTrue(reading.reason.contains("流年戊申与日柱甲寅的地支关系为冲＋刑"))
+            assertEquals(listOf("日常生活"), reading.directions)
+            assertTrue(reading.reason.contains("流年己酉与日柱丁卯的地支关系为冲"))
             assertNull(reading.matter)
         }
         assertTrue(strong.reason.contains("日主偏强"))
@@ -534,6 +534,45 @@ class StructuredAnalysisEngineTest {
         assertTrue("制住原先能起作用的水" in read.plain.reason)
         val removed = month(chart.copy(daYun = null))
         assertFalse("原先通过天干冲＋水克火作用于年柱" in removed.plain.reason)
+    }
+
+    @Test
+    fun oneAffectedFinancialRoleDoesNotIdentifyWhoPays() {
+        val chart = snapshot("壬辰", listOf("癸亥"), listOf("丁亥", "己未", "壬辰", "丁卯")).copy(daYun = null)
+        val read = StructuredAnalysisEngine.analyze(chart, whenTested, AnalysisScope.MONTH, "").plain
+        assertEquals(listOf("钱款收支"), read.directions)
+        assertEquals(Fortune.FAVORABLE, read.outlooks.single().fortune)
+        assertTrue("年柱天干丁为正财" in read.reason)
+        assertNull(read.matter)
+        assertTrue(read.alternatives.isEmpty())
+    }
+
+    @Test
+    fun twoPillarsAffectedByOneLossYieldOneSubjectAccordingToTheNatalRole() {
+        fun read(dayPillar: String): PlainReading {
+            val chart = snapshot("丙戌", natalGanZhi = listOf("庚午", "丙辰", dayPillar, "丁酉")).copy(daYun = null)
+            return StructuredAnalysisEngine.analyze(chart, whenTested, AnalysisScope.YEAR, "").plain
+        }
+        val money = read("戊辰")
+        val study = read("甲辰")
+        val people = read("壬辰")
+        assertEquals(listOf("钱款收支"), money.directions)
+        assertEquals(listOf("学习或办手续"), study.directions)
+        assertEquals(listOf("人际往来"), people.directions)
+        for (result in listOf(money, study, people)) {
+            assertEquals(1, result.outlooks.size)
+            assertTrue("原局水的根在日柱辰、月柱辰" in result.reason)
+            assertNull(result.matter)
+        }
+    }
+
+    @Test
+    fun anIndependentEarlierRoleCanStillSupportAPaperworkExample() {
+        val chart = snapshot("庚申", listOf("己未")).copy(daYun = null)
+        val read = StructuredAnalysisEngine.analyze(chart, whenTested, AnalysisScope.MONTH, "").plain
+        assertEquals(listOf("费用核对"), read.directions)
+        assertEquals("核对一笔费用的凭据", read.matter)
+        assertTrue("月柱天干乙为正印" in read.reason && "流年庚申也作用于月柱" in read.reason)
     }
 
     @Test
