@@ -463,13 +463,13 @@ class StructuredAnalysisEngineTest {
         assertTrue(entry.startsWith("PRED3|"))
         assertEquals(saved, SavedForecast.pending(entry))
         val review = StructuredCalibrationEngine.calibrate(saved, "", "", EventReview.HAPPENED, target,
-            listOf(TopicReview("共同开支", true, Fortune.ADVERSE)))
+            listOf(TopicReview("共同开支", true, ObservedOutcome.ADVERSE)))
         val text = ReadingRecords.complete(listOf(entry), saved, "", review)
         assertTrue(text.contains("【吉凶】偏吉"))
         assertTrue(text.contains("方向相符，吉凶不符（实际偏凶）"))
         assertEquals("未作具体预测", review.result)
         val wrongArea = StructuredCalibrationEngine.calibrate(saved, "", "", topics =
-            listOf(TopicReview("共同开支", false, Fortune.FAVORABLE)))
+            listOf(TopicReview("共同开支", false, ObservedOutcome.FAVORABLE)))
         assertEquals(listOf("共同开支：方向不符"), wrongArea.topicResults)
     }
 
@@ -548,7 +548,7 @@ class StructuredAnalysisEngineTest {
     }
 
     @Test
-    fun twoPillarsAffectedByOneLossYieldOneSubjectAccordingToTheNatalRole() {
+    fun anEarthClashShowsWhichSubjectsDependOnLosingTheHiddenWater() {
         fun read(dayPillar: String): PlainReading {
             val chart = snapshot("丙戌", natalGanZhi = listOf("庚午", "丙辰", dayPillar, "丁酉")).copy(daYun = null)
             return StructuredAnalysisEngine.analyze(chart, whenTested, AnalysisScope.YEAR, "").plain
@@ -556,13 +556,58 @@ class StructuredAnalysisEngineTest {
         val money = read("戊辰")
         val study = read("甲辰")
         val people = read("壬辰")
-        assertEquals(listOf("钱款收支"), money.directions)
-        assertEquals(listOf("学习或办手续"), study.directions)
-        assertEquals(listOf("人际往来"), people.directions)
+        assertTrue("推到钱款收支" in money.reason && "推到学习与培训" in money.reason)
+        assertTrue("推到学习或办手续" in study.reason && "推到汇报与展示" in study.reason)
+        assertTrue("推到人际往来" in people.reason && "推到工作上的收支" in people.reason)
         for (result in listOf(money, study, people)) {
-            assertEquals(1, result.outlooks.size)
-            assertTrue("原局水的根在日柱辰、月柱辰" in result.reason)
+            assertTrue(result.directions.isEmpty())
+            assertEquals(Fortune.UNCLEAR, result.outlooks.single().fortune)
+            assertEquals(result.reason, result.outlooks.single().summary)
             assertNull(result.matter)
+            assertNull(result.ruleKey)
+        }
+    }
+
+    @Test
+    fun matchingSubjectsKeepOnlyTheOutlooksBothCalculationsSupport() {
+        val shared = TopicOutlook("写作", Fortune.FAVORABLE, "依据相同")
+        val first = PlainReading(listOf("写作", "费用"), null, "共同依据\n第一种理由", outlooks =
+            listOf(shared, TopicOutlook("费用", Fortune.FAVORABLE, "一种取法")))
+        val second = first.copy(reason = "共同依据\n第二种理由", outlooks =
+            listOf(TopicOutlook("费用", Fortune.ADVERSE, "另一种取法"), shared))
+        val reading = StructuredAnalysisEngine.compareEarthClashReadings(first, second, "丑未冲")
+        assertEquals(first.directions, reading.directions)
+        assertEquals(shared, reading.outlooks.first())
+        assertEquals(Fortune.UNCLEAR, reading.outlooks.last().fortune)
+        assertTrue("偏吉" in reading.outlooks.last().summary && "偏凶" in reading.outlooks.last().summary)
+        assertTrue("共同依据" in reading.reason && "第一种理由" !in reading.reason)
+    }
+
+    @Test
+    fun matchingOutlooksCannotConfirmAnExampleBasedOnDifferentRules() {
+        val outlook = TopicOutlook("费用", Fortune.FAVORABLE, "相同依据")
+        val first = PlainReading(listOf("费用"), "核对收据", "依据", "rule-a", outlooks = listOf(outlook))
+        val other = first.copy(ruleKey = "rule-b")
+        val reading = StructuredAnalysisEngine.compareEarthClashReadings(first, other, "丑未冲")
+        assertEquals(first.outlooks, reading.outlooks)
+        assertNull(reading.matter)
+        assertNull(reading.ruleKey)
+        assertEquals(first, StructuredAnalysisEngine.compareEarthClashReadings(first, first, "丑未冲"))
+    }
+
+    @Test
+    fun aQuietOutcomeIsRecordedAndNeverScoresAsAFavorableOrMixedPrediction() {
+        val read = StructuredAnalysisEngine.analyze(tiedChart(), whenTested, AnalysisScope.YEAR, "")
+        val base = SavedForecast.capture(read, "2044", "2043")
+        for (fortune in Fortune.entries) {
+            val outlook = TopicOutlook("费用", fortune, "测试依据")
+            val saved = base.copy(plain = PlainReading(listOf("费用"), null, "测试依据", outlooks = listOf(outlook)))
+            val review = StructuredCalibrationEngine.calibrate(saved, "", "",
+                topics = listOf(TopicReview("费用", true, ObservedOutcome.UNEVENTFUL)))
+            val result = review.topicResults.single()
+            assertTrue("实际平稳" in result)
+            assertEquals(fortune != Fortune.UNCLEAR, "吉凶不符" in result)
+            assertTrue("吉凶相符" !in result)
         }
     }
 

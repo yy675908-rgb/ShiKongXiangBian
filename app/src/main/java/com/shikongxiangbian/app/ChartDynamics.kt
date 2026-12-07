@@ -31,7 +31,7 @@ private data class Backing(val season: Boolean, val mainRoot: Boolean, val rootC
     }
 }
 
-private class ForceState(val sites: List<Site>) {
+private class ForceState(val sites: List<Site>, val keepWaterInClashingEarth: Boolean = false) {
     private val month = sites.single { it.label == "月柱" }.main
     private val elements = generates.keys
     private val raw = elements.associateWith { e -> sites.filter { e in it.roots } }
@@ -50,6 +50,7 @@ private class ForceState(val sites: List<Site>) {
     private val roots = raw.mapValues { (element, positions) -> positions.filterNot { target ->
         sites.any { opponent ->
             StructuredAnalysisEngine.branchesClash(target.zhi, opponent.zhi) &&
+                !(keepWaterInClashingEarth && target.main == "土" && opponent.main == "土" && element == "水") &&
                 controls[opponent.main] == element && originalPower.getValue(opponent.main).outweighs(originalPower.getValue(element))
         }
     } }
@@ -138,7 +139,8 @@ internal class ChartDynamics private constructor(
     fun dependsOnPrior(label: String, pillar: PillarView, element: String, change: PathChange): Boolean {
         val alternate = withoutPrior.getOrPut(label) {
             val earlier = before.sites.filter { it.label != label }
-            ChartDynamics(natal, ForceState(earlier), ForceState(earlier + current), current)
+            ChartDynamics(natal, ForceState(earlier, before.keepWaterInClashingEarth),
+                ForceState(earlier + current, before.keepWaterInClashingEarth), current)
         }
         val alone = alternate.assess(pillar, setOf(element), current.stem, false, false)
         val same = alone.changes.map { it.grows to it.size }.toSet()
@@ -233,15 +235,15 @@ internal class ChartDynamics private constructor(
 
         fun natalBalance(chart: AnalysisSnapshot) = ForceState(originalSites(chart)).dayBalance(ganElement.getValue(chart.dayMaster))
 
-        fun compare(chart: AnalysisSnapshot, layers: List<StructuredLayer>): ChartDynamics {
+        fun compare(chart: AnalysisSnapshot, layers: List<StructuredLayer>, keepWaterInClashingEarth: Boolean = false): ChartDynamics {
             val original = originalSites(chart)
             val periods = layers.map { layer ->
                 Site(layer.label, layer.ganZhi.first().toString(), layer.ganZhi.last().toString(),
                     layer.latentThemes.map { ganElement.getValue(it.first().toString()) }.distinct(), false)
             }
-            val natal = ForceState(original)
-            val previous = if (periods.size == 1) natal else ForceState(original + periods.dropLast(1))
-            return ChartDynamics(natal, previous, ForceState(original + periods), periods.last())
+            val natal = ForceState(original, keepWaterInClashingEarth)
+            val previous = if (periods.size == 1) natal else ForceState(original + periods.dropLast(1), keepWaterInClashingEarth)
+            return ChartDynamics(natal, previous, ForceState(original + periods, keepWaterInClashingEarth), periods.last())
         }
     }
 }

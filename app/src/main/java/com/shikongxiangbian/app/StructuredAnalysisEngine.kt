@@ -169,7 +169,13 @@ object StructuredAnalysisEngine {
         val signature = buildSignature(snapshot, scope, layers.lastOrNull(), palaces, layers)
         val period = GanZhiEngine.periodIndex(snapshot, target, scope)
         val history = StructuredCalibrationEngine.history(memoryRaw, signature, period, target)
-        val plain = buildPlainReading(snapshot, scope, layers, history)
+        val first = buildPlainReading(snapshot, scope, layers, history, keepWaterInClashingEarth = false)
+        val branches = field.map { it.zhi }.toSet()
+        val earthClashes = listOf("丑未", "辰戌").filter { pair -> pair.all { it.toString() in branches } }
+        val plain = if (earthClashes.isEmpty()) first else {
+            val second = buildPlainReading(snapshot, scope, layers, history, keepWaterInClashingEarth = true)
+            compareEarthClashReadings(first, second, earthClashes.joinToString("、") { it + "冲" })
+        }
         return StructuredReading(
             scope, natalBaseline(snapshot, natalNodes), layers, plain, palaces,
             signature, period, history.summary
@@ -383,13 +389,47 @@ object StructuredAnalysisEngine {
     private fun unresolved(reason: String) = PlainReading(emptyList(), null, reason,
         outlooks = listOf(TopicOutlook("", Fortune.UNCLEAR, reason.substringBefore('\n'), reason.substringBefore('\n'))))
 
+    internal fun compareEarthClashReadings(impaired: PlainReading, preserved: PlainReading, clashes: String): PlainReading {
+        if (impaired == preserved) return impaired
+        fun result(reading: PlainReading) = reading.outlooks.filter { it.topic.isNotEmpty() }
+            .joinToString("、") { it.topic + it.fortune.label }.ifEmpty { "主事不明" }
+        if (impaired.directions.toSet() != preserved.directions.toSet()) {
+            return unresolved("盘中有${clashes}。把地支里藏的水算作受损，推到${result(impaired)}。保留这处水，推到${result(preserved)}。")
+        }
+        if (impaired.directions.isEmpty()) return unresolved("盘中有${clashes}。两种取法都分不出主事。")
+
+        val preservedByTopic = preserved.outlooks.associateBy { it.topic }
+        val outlooks = impaired.outlooks.map { first ->
+            val second = preservedByTopic.getValue(first.topic)
+            when {
+                first == second -> first
+                first.fortune != second.fortune -> {
+                    val note = "按藏水受损来算，${first.fortune.label}。保留藏水，${second.fortune.label}。"
+                    TopicOutlook(first.topic, Fortune.UNCLEAR, note, note)
+                }
+                else -> first.copy(note = "藏水的两种取法都判为${first.fortune.label}。",
+                    summary = first.summary.takeIf { it == second.summary }.orEmpty())
+            }
+        }
+        // A specific example must survive both readings with the same supporting rule.
+        val sameOutcomes = impaired.outlooks.all { it.fortune == preservedByTopic.getValue(it.topic).fortune }
+        val sameExample = sameOutcomes && impaired.matter == preserved.matter && impaired.ruleKey == preserved.ruleKey
+        val alternatives = if (sameOutcomes) impaired.alternatives.intersect(preserved.alternatives.toSet()).toList() else emptyList()
+        val commonReasons = impaired.reason.lines().intersect(preserved.reason.lines().toSet())
+        val reasons = (commonReasons + outlooks.map { it.note }).joinToString("\n")
+        return PlainReading(impaired.directions, impaired.matter.takeIf { sameExample }, reasons,
+            ruleKey = impaired.ruleKey.takeIf { sameExample }, alternatives = alternatives.takeIf { it.size > 1 }.orEmpty(),
+            outlooks = outlooks)
+    }
+
     private fun buildPlainReading(
-        snapshot: AnalysisSnapshot, scope: AnalysisScope, layers: List<StructuredLayer>, history: ReadingHistory
+        snapshot: AnalysisSnapshot, scope: AnalysisScope, layers: List<StructuredLayer>, history: ReadingHistory,
+        keepWaterInClashingEarth: Boolean
     ): PlainReading {
         val current = layers.lastOrNull()?.takeIf { it.label == scope.label }
             ?: return unresolved("缺少${scope.label}干支。")
         val earlier = layers.dropLast(1).asReversed()
-        val dynamics = ChartDynamics.compare(snapshot, layers)
+        val dynamics = ChartDynamics.compare(snapshot, layers, keepWaterInClashingEarth)
         val elements = ganElement.values.distinct().associateBy { elementTenGodGroup(snapshot.dayMaster, it) }
         val paths = snapshot.natal.flatMap { subjectPaths(snapshot, scope, current, earlier, it, dynamics, elements) }
         if (paths.isEmpty()) return unresolved("${current.label}${current.ganZhi}与本命四柱没有可用的直接关系。")
@@ -401,7 +441,7 @@ object StructuredAnalysisEngine {
         if (prior?.ganZhi == current.ganZhi && leaders.all { it.change.size == ChangeSize.CONTINUING }) {
             val wider = AnalysisScope.entries.find { it.label == prior.label }
             if (wider != null) {
-                val previous = buildPlainReading(snapshot, wider, layers.dropLast(1), ReadingHistory(""))
+                val previous = buildPlainReading(snapshot, wider, layers.dropLast(1), ReadingHistory(""), keepWaterInClashingEarth)
                 val continuation = "${current.label}${current.ganZhi}与${prior.label}相同，原有判断延续。"
                 return PlainReading(previous.directions, null, "$continuation\n${previous.reason}", outlooks =
                     previous.outlooks.map { it.copy(summary = listOf(continuation, it.summary).filter(String::isNotBlank).distinct().joinToString(" ")) })

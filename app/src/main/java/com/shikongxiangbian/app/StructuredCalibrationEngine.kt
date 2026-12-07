@@ -14,7 +14,12 @@ data class StructuredCalibration(
         (topicResults + listOfNotNull(result.takeIf { it in EventReview.entries.map(EventReview::label) }?.let { "具体事项：$it" })).joinToString("。")
 }
 
-internal data class TopicReview(val topic: String, val matches: Boolean, val actual: Fortune? = null)
+internal enum class ObservedOutcome(val label: String, val forecastEquivalent: Fortune?) {
+    FAVORABLE("较顺利", Fortune.FAVORABLE), ADVERSE("不顺利", Fortune.ADVERSE),
+    MIXED("有好有坏", Fortune.MIXED), UNEVENTFUL("平稳", null)
+}
+
+internal data class TopicReview(val topic: String, val matches: Boolean, val actual: ObservedOutcome? = null)
 
 enum class EventReview(val label: String) {
     HAPPENED("发生了"), MISSED("没发生"), UNKNOWN("说不清")
@@ -71,10 +76,14 @@ object StructuredCalibrationEngine {
         val topicResults = plain.outlooks.filter { it.topic.isNotEmpty() }.mapNotNull { forecast ->
             val check = topics.singleOrNull { it.topic == forecast.topic } ?: return@mapNotNull null
             val area = if (check.matches) "方向相符" else "方向不符"
-            val observed = check.actual?.takeIf { check.matches && it != Fortune.UNCLEAR && forecast.fortune != Fortune.UNCLEAR }
-            val verdict = if (observed == null) "" else {
-                val match = if (forecast.fortune == observed) "吉凶相符" else "吉凶不符"
-                "，$match（实际${observed.label}）"
+            val observed = check.actual?.takeIf { check.matches }
+            val verdict = when {
+                observed == null -> ""
+                forecast.fortune == Fortune.UNCLEAR -> "，实际${observed.label}"
+                else -> {
+                    val match = if (forecast.fortune == observed.forecastEquivalent) "吉凶相符" else "吉凶不符"
+                    "，$match（实际${observed.forecastEquivalent?.label ?: observed.label}）"
+                }
             }
             "${forecast.topic}：$area$verdict"
         }
