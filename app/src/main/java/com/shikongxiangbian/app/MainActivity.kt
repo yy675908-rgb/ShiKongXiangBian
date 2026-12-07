@@ -401,13 +401,13 @@ private fun ReviewForm(
                 }, label = { Text(label) })
             }
         }
-        if (matches[index] == 1 && forecast.fortune != Fortune.UNCLEAR) {
+        if (matches[index] == 1) {
             Text("这件事实际怎么样？", fontSize = 14.sp)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("较顺利", "不顺利", "有好有坏").forEachIndexed { choice, label ->
+                ObservedOutcome.entries.forEachIndexed { choice, outcome ->
                     FilterChip(selected = outcomes[index] == choice, onClick = {
                         outcomes = outcomes.copyOf().also { it[index] = if (outcomes[index] == choice) -1 else choice }
-                    }, label = { Text(label) })
+                    }, label = { Text(outcome.label) })
                 }
             }
         }
@@ -424,7 +424,7 @@ private fun ReviewForm(
     Spacer(Modifier.height(8.dp))
     Button(onClick = {
         val reviews = outlooks.mapIndexedNotNull { index, forecast ->
-            if (matches[index] < 0) null else TopicReview(forecast.topic, matches[index] == 1, Fortune.entries.getOrNull(outcomes[index]))
+            if (matches[index] < 0) null else TopicReview(forecast.topic, matches[index] == 1, ObservedOutcome.entries.getOrNull(outcomes[index]))
         }
         onSave(note.trim(), event, reviews)
         note = ""
