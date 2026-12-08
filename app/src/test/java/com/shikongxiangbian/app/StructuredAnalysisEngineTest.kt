@@ -140,6 +140,16 @@ class StructuredAnalysisEngineTest {
     }
 
     @Test
+    fun cooperationEvidenceDoesNotClaimThatAWorkWasCompleted() {
+        val birth = LocalDateTime.of(1992, 8, 7, 9, 0)
+        val target = LocalDateTime.of(2025, 10, 15, 12, 0)
+        val chart = GanZhiEngine.snapshot(birth, 0, target)
+        val reading = StructuredAnalysisEngine.analyze(chart, target, AnalysisScope.MONTH, "").plain
+        assertEquals(listOf("合作创作"), reading.directions)
+        assertNull(reading.matter)
+    }
+
+    @Test
     fun calibrationMemoryDoesNotCrossNatalCharts() {
         val first = StructuredAnalysisEngine.analyze(
             snapshot("庚申", natalGanZhi = listOf("甲子", "乙寅", "丙午", "丁丑")),
@@ -233,7 +243,7 @@ class StructuredAnalysisEngineTest {
     }
 
     @Test
-    fun historyUsesDistinctEarlierPeriodsOfTheSameChartAndScope() {
+    fun historyReviewsDoNotChangeAnIndependentForecast() {
         val read = StructuredAnalysisEngine.analyze(chartWithExample(), whenTested, AnalysisScope.DAY, "")
         val saved = SavedForecast.capture(read, "2044-07-01", "2044-06-10")
         val key = requireNotNull(saved.plain.ruleKey)
@@ -253,7 +263,7 @@ class StructuredAnalysisEngineTest {
         assertEquals(saved.plain, StructuredAnalysisEngine.analyze(chartWithExample(), whenTested, AnalysisScope.DAY, memory).plain)
         add(period - 2, EventReview.MISSED)
         assertTrue(past().repeatedMiss(key))
-        assertNull(StructuredAnalysisEngine.analyze(chartWithExample(), whenTested, AnalysisScope.DAY, memory).plain.matter)
+        assertEquals(saved.plain, StructuredAnalysisEngine.analyze(chartWithExample(), whenTested, AnalysisScope.DAY, memory).plain)
         add(period - 1, EventReview.HAPPENED)
         assertFalse(past().repeatedMiss(key))
         add(period - 2, EventReview.HAPPENED)
@@ -285,7 +295,7 @@ class StructuredAnalysisEngineTest {
     }
 
     @Test
-    fun onlyVerifiedEarlierOutcomesCanResolveATie() {
+    fun verifiedEarlierOutcomesCannotResolveATie() {
         val target = LocalDateTime.of(2031, 10, 25, 21, 20)
         val chart = chartWithTwoExamples()
         fun read(memory: String) = StructuredAnalysisEngine.analyze(chart, target, AnalysisScope.HOUR, memory)
@@ -299,9 +309,7 @@ class StructuredAnalysisEngineTest {
         val first = prior(tied.period - 1, "")
         assertNull(read(first).plain.matter)
         val second = read(prior(tied.period - 2, first)).plain
-        assertEquals(guess, second.matter)
-        assertEquals(tied.plain.directions, second.directions)
-        assertEquals(tied.plain.outlooks, second.outlooks)
+        assertEquals(tied.plain, second)
     }
 
     @Test
@@ -322,7 +330,8 @@ class StructuredAnalysisEngineTest {
         val updated = StructuredCalibrationEngine.calibrate(saved.copy(period = read.period - 1), "",
             past, EventReview.MISSED, whenTested.plusDays(1)).memoryRaw
         assertEquals(read.plain, StructuredAnalysisEngine.analyze(chart, whenTested, AnalysisScope.DAY, updated).plain)
-        assertNull(StructuredAnalysisEngine.analyze(chart, whenTested.plusDays(2), AnalysisScope.DAY, updated).plain.matter)
+        assertEquals(StructuredAnalysisEngine.analyze(chart, whenTested.plusDays(2), AnalysisScope.DAY, "").plain,
+            StructuredAnalysisEngine.analyze(chart, whenTested.plusDays(2), AnalysisScope.DAY, updated).plain)
     }
 
     @Test
