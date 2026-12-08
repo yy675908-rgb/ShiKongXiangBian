@@ -168,12 +168,13 @@ object StructuredAnalysisEngine {
         val palaces = buildPalaces(layers)
         val signature = buildSignature(snapshot, scope, layers.lastOrNull(), palaces, layers)
         val period = GanZhiEngine.periodIndex(snapshot, target, scope)
+        // Historical reviews are shown separately; they must never select or suppress a forecast.
         val history = StructuredCalibrationEngine.history(memoryRaw, signature, period, target)
-        val first = buildPlainReading(snapshot, scope, layers, history, keepWaterInClashingEarth = false)
+        val first = buildPlainReading(snapshot, scope, layers, keepWaterInClashingEarth = false)
         val branches = field.map { it.zhi }.toSet()
         val earthClashes = listOf("丑未", "辰戌").filter { pair -> pair.all { it.toString() in branches } }
         val plain = if (earthClashes.isEmpty()) first else {
-            val second = buildPlainReading(snapshot, scope, layers, history, keepWaterInClashingEarth = true)
+            val second = buildPlainReading(snapshot, scope, layers, keepWaterInClashingEarth = true)
             compareEarthClashReadings(first, second, earthClashes.joinToString("、") { it + "冲" })
         }
         return StructuredReading(
@@ -423,7 +424,7 @@ object StructuredAnalysisEngine {
     }
 
     private fun buildPlainReading(
-        snapshot: AnalysisSnapshot, scope: AnalysisScope, layers: List<StructuredLayer>, history: ReadingHistory,
+        snapshot: AnalysisSnapshot, scope: AnalysisScope, layers: List<StructuredLayer>,
         keepWaterInClashingEarth: Boolean
     ): PlainReading {
         val current = layers.lastOrNull()?.takeIf { it.label == scope.label }
@@ -441,7 +442,7 @@ object StructuredAnalysisEngine {
         if (prior?.ganZhi == current.ganZhi && leaders.all { it.change.size == ChangeSize.CONTINUING }) {
             val wider = AnalysisScope.entries.find { it.label == prior.label }
             if (wider != null) {
-                val previous = buildPlainReading(snapshot, wider, layers.dropLast(1), ReadingHistory(""), keepWaterInClashingEarth)
+                val previous = buildPlainReading(snapshot, wider, layers.dropLast(1), keepWaterInClashingEarth)
                 val continuation = "${current.label}${current.ganZhi}与${prior.label}相同，原有判断延续。"
                 return PlainReading(previous.directions, null, "$continuation\n${previous.reason}", outlooks =
                     previous.outlooks.map { it.copy(summary = listOf(continuation, it.summary).filter(String::isNotBlank).distinct().joinToString(" ")) })
@@ -467,10 +468,9 @@ object StructuredAnalysisEngine {
             .mapNotNull { path -> exampleFor(path)?.let { action ->
                 action to "natal-v1:${path.pillar}:${path.group}:${path.relation}:$action"
             } }
-            .distinct().filterNot { history.repeatedMiss(it.second) }
+            .distinct()
             .groupBy({ it.first }, { it.second })
-            .filterValues { !history.missedTogether(it.toSet()) }
-        val chosen = examples.entries.singleOrNull() ?: examples.entries.singleOrNull { history.hitTogether(it.value.toSet()) }
+        val chosen = examples.entries.singleOrNull()
         return when {
             chosen != null -> reading.copy(matter = chosen.key, ruleKey = chosen.value.distinct().sorted().joinToString("&"))
             examples.size == 2 -> reading.copy(alternatives = examples.keys.sorted())
@@ -638,6 +638,10 @@ object StructuredAnalysisEngine {
                 if (group !in periodGroups && other !in affected && other !in periodGroups && other != earlierInfluence?.group) {
                     return@mapNotNull null
                 }
+                // A multi-year role can supply background, but alone cannot create a new
+                // two-role event for the selected finer period.
+                if (other != group && other !in periodGroups && other !in affected &&
+                    clues.all { it.origin == Origin.EARLIER } && independentEcho?.first?.label == "大运") return@mapNotNull null
                 val subject = pairedSubject(pillar.label, group, other, context.keys, earlierInfluence?.group)
                     ?: return@mapNotNull null
                 val procedure = if (subject == Subject.EXPENSE_REVIEW) context["官杀"].orEmpty() else emptyList()
@@ -839,7 +843,7 @@ object StructuredAnalysisEngine {
         }
         Subject.FAMILY_MONEY -> if ("印" in path.themes) "核对一笔家庭账目" else null
         Subject.WRITING -> "修改一份书面材料"
-        Subject.COAUTHOR -> "和别人一起完成一份作品"
+        Subject.COAUTHOR -> null
         Subject.TEAM -> if (path.joined || path.clash) "与同事重新商定分工" else null
         Subject.PLAN -> if ("官杀" in path.themes && "印" in path.themes) "按要求修改计划" else null
         Subject.LOVE -> if (path.joined) "与对方商量见面的安排" else null
