@@ -480,4 +480,25 @@ class StructuredAnalysisEngineTest {
         "午" to listOf("丁", "己"), "未" to listOf("己", "丁", "乙"), "申" to listOf("庚", "壬", "戊"),
         "酉" to listOf("辛"), "戌" to listOf("戊", "辛", "丁"), "亥" to listOf("壬", "甲")
     )
+
+    @Test
+    fun combiningAndClashingWithTheSameRootDoNotCollapseToOneReading() {
+        val pillars = listOf("乙丑", "戊子", "丁未", "壬子")
+        fun forecast(y: String) = read(snapshot(y, natalGanZhi = pillars).copy(daYun = null)).plain
+        val join = forecast("丁亥")
+        val clash = forecast("丙申")
+        assertTrue("时柱壬子干合" in join.reason)
+        assertTrue("时柱壬子干冲" in clash.reason)
+        assertNotEquals(join.directions, clash.directions)
+    }
+
+    @Test
+    fun monthComparisonDoesNotStackTwoMonthsOrReadFutureLayers() {
+        val at = LocalDateTime.of(2032, 5, 20, 14, 30)
+        val c = GanZhiEngine.snapshot(LocalDateTime.of(1983, 5, 12, 13, 20), 1, at)
+        fun calc(chart: AnalysisSnapshot) = StructuredAnalysisEngine.analyze(chart, at, AnalysisScope.MONTH, "")
+        val current = calc(c)
+        assertEquals(1, current.layers.count { it.label == "流月" })
+        assertEquals(current, calc(c.copy(dynamic = c.dynamic.take(2))))
+    }
 }

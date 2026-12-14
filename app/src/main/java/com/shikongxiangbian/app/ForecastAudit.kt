@@ -10,7 +10,7 @@ internal object ForecastAudit {
     }.sorted().joinToString(";")
 
     fun row(saved: SavedForecast, checked: LocalDateTime, topics: List<TopicReview>, event: EventReview?): String? {
-        if ("engine=flow-1.0" !in saved.signature.split(",")) return null
+        if (saved.signature.split(",").none { it == "engine=flow-1.0" || it == "engine=flow-1.0.1" }) return null
         val savedAt = runCatching { LocalDateTime.parse(saved.savedAt.replace(' ', 'T')) }.getOrNull() ?: return null
         val sect = if ("sect=1" in saved.signature.split(",")) 1 else 2
         val empty = AnalysisSnapshot(emptyList(), emptyList(), "甲", 0, null, emptyList(), sect)

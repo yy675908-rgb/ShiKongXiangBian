@@ -269,7 +269,7 @@ private fun V7AnalysisPage(
             }
             item {
                 V7Section("核对实际情况") {
-                    ReviewForm(plain, reading.signature + dateText, onSaveAndCalibrate)
+                    ReviewForm(plain, reading.signature + dateText, true, onSaveAndCalibrate)
                     if (lastCorrection.isNotBlank()) {
                         Text(lastCorrection, lineHeight = 20.sp)
                         Text(lastMemoryAfter, fontSize = 13.sp, color = Color.Gray)
@@ -382,7 +382,7 @@ private fun V7Palaces(palaces: List<PalaceActivation>) {
 
 @Composable
 private fun ReviewForm(
-    plain: PlainReading, formId: String, onSave: (String, EventReview?, List<TopicReview>) -> Unit
+    plain: PlainReading, formId: String, primary: Boolean, onSave: (String, EventReview?, List<TopicReview>) -> Unit
 ) {
     val outlooks = plain.outlooks.filter { it.topic.isNotEmpty() }
     // An old pinned forecast can disappear after review, revealing a new reading for the same date.
@@ -392,9 +392,9 @@ private fun ReviewForm(
     var matches by rememberSaveable(formId, topicsKey) { mutableStateOf(IntArray(outlooks.size) { -1 }) }
     var outcomes by rememberSaveable(formId, topicsKey) { mutableStateOf(IntArray(outlooks.size) { -1 }) }
     for ((index, forecast) in outlooks.withIndex()) {
-        Text("实际涉及“${forecast.topic}”吗？", fontSize = 14.sp)
+        Text(if (primary) "“${forecast.topic}”是这段时间的主要事情吗？" else "实际涉及“${forecast.topic}”吗？", fontSize = 14.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("不涉及", "涉及").forEachIndexed { choice, label ->
+            (if (primary) listOf("不是主事", "是主事") else listOf("不涉及", "涉及")).forEachIndexed { choice, label ->
                 FilterChip(selected = matches[index] == choice, onClick = {
                     matches = matches.copyOf().also { it[index] = if (matches[index] == choice) -1 else choice }
                     outcomes = outcomes.copyOf().also { it[index] = -1 }
@@ -458,7 +458,7 @@ private fun V7RecordsPage(
                 if (expanded) {
                     Text(lines.drop(1).filterNot { it in preview.lines() }.joinToString("\n"), lineHeight = 20.sp)
                     if (saved != null) {
-                        ReviewForm(saved.plain, record) { note, event, topics ->
+                        ReviewForm(saved.plain, record, "engine=flow-1.0.1" in saved.signature.split(",")) { note, event, topics ->
                             onComplete(saved, note, event, topics)
                         }
                     }

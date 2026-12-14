@@ -126,15 +126,7 @@ object StructuredAnalysisEngine {
 
     private val natalPillars = listOf("年柱", "月柱", "日柱", "时柱")
 
-    fun analyze(
-        snapshot: AnalysisSnapshot,
-        target: LocalDateTime,
-        scope: AnalysisScope,
-        memoryRaw: String
-    ): StructuredReading {
-        val natalNodes = snapshot.natal.map { p ->
-            Node(p.label, p.gan, p.zhi, p.hiddenGan, natal = true)
-        }
+    private fun layersFor(snapshot: AnalysisSnapshot, scope: AnalysisScope, natalNodes: List<Node>): List<StructuredLayer> {
         val incoming = buildList {
             snapshot.daYun?.let {
                 val gan = it.ganZhi.substring(0, 1)
@@ -165,15 +157,30 @@ object StructuredAnalysisEngine {
             field += node
         }
 
+        return layers
+    }
+
+    fun analyze(
+        snapshot: AnalysisSnapshot,
+        target: LocalDateTime,
+        scope: AnalysisScope,
+        memoryRaw: String
+    ): StructuredReading {
+        val natalNodes = snapshot.natal.map { p ->
+            Node(p.label, p.gan, p.zhi, p.hiddenGan, natal = true)
+        }
+        val layers = layersFor(snapshot, scope, natalNodes)
+        val previous = if (scope == AnalysisScope.MONTH && layers.lastOrNull()?.label == scope.label)
+            GanZhiEngine.previousMonth(snapshot, target)?.let { layersFor(it, scope, natalNodes) } else null
         val palaces = buildPalaces(layers)
         val signature = buildSignature(snapshot, scope, layers.lastOrNull(), palaces, layers)
         val period = GanZhiEngine.periodIndex(snapshot, target, scope)
         val history = StructuredCalibrationEngine.history(memoryRaw, signature, period, target)
-        val first = FlowEngine.read(snapshot, scope, layers, history, false)
-        val branches = field.map { it.zhi }.toSet()
+        val first = FlowEngine.read(snapshot, scope, layers, history, false, previous)
+        val branches = natalNodes.map { it.zhi }.toSet() + layers.map { it.ganZhi.takeLast(1) }
         val earthClashes = listOf("丑未", "辰戌").filter { pair -> pair.all { it.toString() in branches } }
         val plain = if (earthClashes.isEmpty() || layers.lastOrNull()?.label != scope.label) first else {
-            val second = FlowEngine.read(snapshot, scope, layers, history, true)
+            val second = FlowEngine.read(snapshot, scope, layers, history, true, previous)
             compareEarthClashReadings(first, second, earthClashes.joinToString("、") { it + "冲" })
         }
         return StructuredReading(
@@ -401,7 +408,7 @@ object StructuredAnalysisEngine {
         layers: List<StructuredLayer>
     ): String {
         val tokens = linkedSetOf<String>()
-        tokens += "engine=flow-1.0"
+        tokens += "engine=flow-1.0.1"
         tokens += "chart=${snapshot.gender}:${snapshot.natal.sortedBy { natalPillars.indexOf(it.label) }.joinToString("/") { it.ganZhi }}"
         snapshot.birth?.let { tokens += "birth=$it" }
         tokens += "sect=${snapshot.lateZiSect}"

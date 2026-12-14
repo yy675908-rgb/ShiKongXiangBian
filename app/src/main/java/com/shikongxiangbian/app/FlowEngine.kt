@@ -27,11 +27,16 @@ internal object FlowEngine {
     }
 
     private enum class Kind { ROOT, REVEAL, FORMATION, FIRST_ROOT, LINK, SWITCH, BRIDGE }
+    private enum class Contact(val label: String) {
+        JOIN("干合"), CLASH("干冲"), BOTH_CLASH("干支同冲"), JOIN_CLASH("干合支冲")
+    }
+
     private data class Change(
         val element: String, val kind: Kind, val gain: Boolean, val detail: String,
-        val via: String? = null, val conflict: Boolean = false
+        val via: String? = null, val conflict: Boolean = false,
+        val contacts: Map<String, Contact> = emptyMap()
     ) {
-        val identity get() = listOf(element, kind, gain, via, conflict)
+        val identity get() = listOf(element, kind, gain, via, conflict, contacts)
     }
 
     private fun List<String>.names() = joinToString("、").ifEmpty { "无" }
@@ -84,22 +89,29 @@ internal object FlowEngine {
             if (relevant && a != b) {
                 val gained = b - a
                 val lost = a - b
-                val contact = layer.stemRelations.firstOrNull { hit ->
-                    (hit.directConflict || "天干合" in hit.relation) && old.sites.any {
-                        it.natal && it.label != "日柱" && it.label in hit.targetLabels && it.stem == e &&
-                            it.gan in current.hidden
+                val contacts = sortedMapOf<String, Contact>()
+                if (current.rootKey in gained && next) {
+                    for (site in old.sites) {
+                        if (!site.natal || site.label == "日柱" || site.stem != e || site.gan !in current.hidden) continue
+                        val hit = layer.stemRelations.singleOrNull { site.label in it.targetLabels } ?: continue
+                        val clash = StructuredAnalysisEngine.branchesClash(site.zhi, current.zhi)
+                        contacts[site.name] = when {
+                            hit.directConflict -> if (clash) Contact.BOTH_CLASH else Contact.CLASH
+                            "天干合" in hit.relation -> if (clash) Contact.JOIN_CLASH else Contact.JOIN
+                            else -> continue
+                        }
                     }
                 }
-                val exactContact = contact != null && current.rootKey in gained && next
+                val exactContact = contacts.isNotEmpty()
                 val kind = when {
                     a.isEmpty() || b.isEmpty() -> Kind.FIRST_ROOT
                     exactContact -> Kind.LINK
                     else -> Kind.ROOT
                 }
-                val contactName = if (contact?.directConflict == true) "相冲" else "相合"
-                val basis = if (exactContact) "${current.label}${current.gan}与${names}天干${contactName}，同时${current.zhi}为${names}添根。$roots" else roots
+                val links = contacts.entries.joinToString("、") { it.key + it.value.label }
+                val basis = if (exactContact) "${current.name}与$links，同时${current.zhi}为${names}添根。$roots" else roots
                 if (lost.isNotEmpty()) add(Change(e, kind, false, basis, conflict = gained.isNotEmpty()))
-                if (gained.isNotEmpty()) add(Change(e, kind, true, basis, conflict = lost.isNotEmpty() || exactContact))
+                if (gained.isNotEmpty()) add(Change(e, kind, true, basis, conflict = lost.isNotEmpty() || exactContact, contacts = contacts))
             }
             if (prior && next) {
                 val p = parent(e)
@@ -153,6 +165,7 @@ internal object FlowEngine {
                 facts.any { it.kind == Kind.BRIDGE }.compareTo(false),
                 roleChanged.compareTo(false),
                 reaches, facts.maxOf { it.kind.ordinal },
+                facts.any { Contact.BOTH_CLASH in it.contacts.values }.compareTo(false),
                 season.compareTo(false), facts.map { it.kind }.distinct().size
             )
             Focus(e, facts, rank)
@@ -184,9 +197,15 @@ internal object FlowEngine {
         val signs = evidence.map { it.gain }.distinct()
         val bound = f.facts.any { it.conflict }
         val switched = focus.kind == Kind.SWITCH
+        val contacts = f.facts.flatMap { it.contacts.values }.toSet()
+        val doubleClash = Contact.BOTH_CLASH in contacts
+        val clash = Contact.CLASH in contacts
+        val join = Contact.JOIN in contacts
         val contested = hasTension && (switched || bound || focus.via == opponent)
         val topic = when {
             peerOnly -> "个人安排"
+            doubleClash -> r.topic + "的安排变动"
+            clash -> r.topic + "的调整"
             r == Role.DUTY && contested -> "成果与考核要求"
             receiver != null -> r.topic + "对" + role(day, receiver.element).topic + "的影响"
             else -> r.topic
@@ -218,6 +237,10 @@ internal object FlowEngine {
             focus.kind == Kind.BRIDGE -> if (gain) "可以借助${support}来${r.action}。"
                 else "原来可以借助的${support}减少，${r.action}更费力。"
             fortune == Fortune.MIXED -> "${r.action}的条件有增有减。"
+            doubleClash -> "原定安排可能被打断，重点看是否需要重新安排时间。"
+            Contact.JOIN_CLASH in contacts -> "原有约定仍有牵连，但具体安排可能调整。"
+            clash -> "原有要求与现有条件有冲突，可能需要调整做法。"
+            join && r != Role.DUTY -> "已有安排相互牵连，重点看${r.action}是否需要配合其他事项。"
             r == Role.DUTY && contested && !gain -> if (rootLoss)
                 "原有支持减少，按要求完成任务更费力，重点看成果能否达标。"
                 else "落实任务受到牵制，重点看成果能否达标。"
@@ -239,19 +262,20 @@ internal object FlowEngine {
             val task = role(day, receiver.element)
             if (gain) "借助${r.objectName}来${task.action}" else "因${r.objectName}减少，重新安排如何${task.action}"
         } else null
-        val key = "flow1:$e:${focus.kind}:$gain:${receiver?.element}"
+        val key = "flow101:$e:${focus.kind}:$gain:${receiver?.element}"
         return Judgment(TopicOutlook(topic, fortune, basis, summary), event, key)
     }
 
     fun read(chart: AnalysisSnapshot, scope: AnalysisScope, layers: List<StructuredLayer>, history: ReadingHistory,
-             preserve: Boolean): PlainReading {
+             preserve: Boolean, previous: List<StructuredLayer>? = null): PlainReading {
         fun quiet(text: String, detail: String = "") = PlainReading(emptyList(), null,
             listOf(text, detail).filter { it.isNotEmpty() }.joinToString("\n"),
             outlooks = listOf(TopicOutlook("", Fortune.UNCLEAR, text, text)))
         val layer = layers.lastOrNull()?.takeIf { it.label == scope.label } ?: return quiet("缺少${scope.label}干支。")
         val natal = chart.natal.sortedBy { it.label }.map { Site(it.label, it.gan, it.zhi, it.hiddenGan, true) }
-        val periods = layers.map { l -> Site(l.label, l.ganZhi.take(1), l.ganZhi.takeLast(1),
+        fun sites(input: List<StructuredLayer>) = input.map { l -> Site(l.label, l.ganZhi.take(1), l.ganZhi.takeLast(1),
             l.latentThemes.map { it.take(1) }, false) }
+        val periods = sites(layers)
         fun frame(sites: List<Site>) = Frame(ForceState(natal + sites, preserve))
         val day = ganElement.getValue(chart.dayMaster)
         val prior = periods.dropLast(1)
@@ -301,9 +325,43 @@ internal object FlowEngine {
         }
         val why = if (dependencies.isEmpty()) "" else "逐一移去${dependencies.map { it.name }.names()}，本期主要变化不能完整重现。"
         val results = best.map { interpret(day, it, before, after, facts) }
-        val outlooks = results.map { it.outlook }
-        val lone = results.singleOrNull()?.takeIf { it.event != null && !history.repeatedMiss(it.key) }
-        val reason = (listOf(trail, whyFirst, why, details) + outlooks.map { it.note }).filter { it.isNotBlank() }.distinct().joinToString("\n")
+        // Compare like periods independently. Never stack two monthly pillars.
+        val last = previous?.let { old ->
+            val seq = sites(old)
+            val entry = frame(seq.dropLast(1))
+            val exit = frame(seq)
+            val priorFacts = changes(entry, exit, old.last())
+            select(entry, exit, priorFacts)
+        }.orEmpty()
+        val repeated = mutableSetOf<String>()
+        val outlooks = results.mapIndexed { i, result ->
+            val f = best[i]
+            val old = last.singleOrNull { it.e == f.e }
+            if (old == null) result.outlook else {
+                val past = old.facts.maxBy { it.kind }
+                val now = f.facts.maxBy { it.kind }
+                val previousMonth = previous!!.last().ganZhi
+                val lost = f.facts.any { it.kind == Kind.ROOT && !it.gain }
+                val alreadyLost = old.facts.any { it.kind == Kind.ROOT && !it.gain }
+                val prefix = when {
+                    past.gain != now.gain -> "与上月${previousMonth}相比，作用方向反转。"
+                    past.contacts.isNotEmpty() && now.contacts.isNotEmpty() && past.contacts != now.contacts ->
+                        "上月${previousMonth}为${past.contacts.values.distinct().joinToString("、") { it.label }}，本月转为${now.contacts.values.distinct().joinToString("、") { it.label }}。"
+                    past.identity == now.identity -> {
+                        repeated += f.e
+                        if (lost && !alreadyLost) "延续上月${previousMonth}的变化，本月又少了支撑。"
+                        else "与上月${previousMonth}的主要作用相同，按延续看。"
+                    }
+                    else -> "与上月${previousMonth}同属一个方向，作用方式有变。"
+                }
+                val text = result.outlook.summary.removePrefix(if (lost && !alreadyLost && f.e in repeated) "原有支持减少，" else "")
+                result.outlook.copy(summary = prefix + text)
+            }
+        }
+        val lone = results.singleOrNull()?.takeIf { it.event != null && !history.repeatedMiss(it.key) && repeated.isEmpty() }
+        val reason = (listOf(trail, whyFirst, why, details) + outlooks.map { it.note } +
+            outlooks.map { it.summary.substringBefore("。") }.filter { "上月" in it })
+            .filter { it.isNotBlank() }.distinct().joinToString("\n")
         return PlainReading(outlooks.map { it.topic }, lone?.event, reason, lone?.key, outlooks = outlooks)
     }
 }
