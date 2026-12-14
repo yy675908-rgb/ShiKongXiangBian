@@ -55,7 +55,7 @@ internal data class SavedForecast(
 
         fun capture(reading: StructuredReading, date: String, savedAt: String): SavedForecast =
             SavedForecast(date, savedAt, reading.scope, reading.period, reading.signature, reading.plain,
-                reading.natal.visibleHidden + " " + reading.layers.joinToString("、") { it.label + it.ganZhi })
+                reading.natal.visibleHidden + " " + reading.layers.joinToString("、") { it.label + it.ganZhi } + "\n【职业取象试验】\n" + reading.work.report())
 
         fun pending(entry: String): SavedForecast? {
             val prefix = when {

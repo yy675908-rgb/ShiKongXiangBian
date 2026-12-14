@@ -255,6 +255,17 @@ private fun V7AnalysisPage(
             val plain = pinned?.plain ?: reading.plain
             item { V7Plain(plain, pinned != null, onPin) }
             item {
+                V7Section("职业取象 · 试验") {
+                    val work = reading.work
+                    V7Sub("原局倾向", work.natal)
+                    V7Sub("大运影响", work.luck)
+                    V7Sub("流年变化", work.year)
+                    work.month?.let { V7Sub("流月变化", it) }
+                    if (showDetails) V7Sub("推测依据", work.evidence)
+                    Text("职业方向是假设，单独核对，不计入主事命中。", fontSize = 12.sp, color = Color.Gray)
+                }
+            }
+            item {
                 OutlinedButton(onClick = { showDetails = !showDetails }, modifier = Modifier.fillMaxWidth()) {
                     Text(if (showDetails) "收起依据" else "查看依据和排盘")
                 }
@@ -458,7 +469,7 @@ private fun V7RecordsPage(
                 if (expanded) {
                     Text(lines.drop(1).filterNot { it in preview.lines() }.joinToString("\n"), lineHeight = 20.sp)
                     if (saved != null) {
-                        ReviewForm(saved.plain, record, "engine=flow-1.0.1" in saved.signature.split(",")) { note, event, topics ->
+                        ReviewForm(saved.plain, record, saved.signature.split(",").any { it == "engine=flow-1.0.1" || it == "engine=flow-1.1.0" }) { note, event, topics ->
                             onComplete(saved, note, event, topics)
                         }
                     }

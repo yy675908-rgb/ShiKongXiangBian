@@ -73,7 +73,8 @@ data class StructuredReading(
     val palaces: List<PalaceActivation>,
     val signature: String,
     val period: Long,
-    val memoryBefore: String
+    val memoryBefore: String,
+    val work: WorkPath
 )
 
 object StructuredAnalysisEngine {
@@ -185,7 +186,8 @@ object StructuredAnalysisEngine {
         }
         return StructuredReading(
             scope, natalBaseline(snapshot, natalNodes), layers, plain, palaces,
-            signature, period, ForecastAudit.summary(memoryRaw, signature, period, target) + "\n含回看记录的具体事项核对：" + history.summary
+            signature, period, ForecastAudit.summary(memoryRaw, signature, period, target) + "\n含回看记录的具体事项核对：" + history.summary,
+            WorkPathEngine.assess(snapshot.natal, layers)
         )
     }
 
@@ -408,7 +410,7 @@ object StructuredAnalysisEngine {
         layers: List<StructuredLayer>
     ): String {
         val tokens = linkedSetOf<String>()
-        tokens += "engine=flow-1.0.1"
+        tokens += "engine=flow-1.1.0"
         tokens += "chart=${snapshot.gender}:${snapshot.natal.sortedBy { natalPillars.indexOf(it.label) }.joinToString("/") { it.ganZhi }}"
         snapshot.birth?.let { tokens += "birth=$it" }
         tokens += "sect=${snapshot.lateZiSect}"

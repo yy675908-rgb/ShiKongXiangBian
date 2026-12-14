@@ -501,4 +501,76 @@ class StructuredAnalysisEngineTest {
         assertEquals(1, current.layers.count { it.label == "流月" })
         assertEquals(current, calc(c.copy(dynamic = c.dynamic.take(2))))
     }
+
+    @Test
+    fun natalWorkDoesNotDependOnLuckDatesIdentityOrFeedback() {
+        val natal = listOf("庚申","壬子","甲寅","丙午")
+        val c = snapshot("乙酉", natalGanZhi = natal)
+        val original = read(c).work
+        val different = c.copy(gender = 0, natal = c.natal.reversed(), daYun = DaYunView("丙寅", 1990, 1999, 1, 10))
+        val later = StructuredAnalysisEngine.analyze(different, whenTested.plusYears(20), AnalysisScope.YEAR, "职业：教师").work
+        assertEquals(original.natal, later.natal)
+        assertEquals(original.evidence, later.evidence)
+        assertTrue("官杀" in original.evidence && "印" in original.evidence)
+        assertNotEquals(original.luck, later.luck)
+        assertFalse(listOf("学生","求学","就业","转型","退休","入职").any { it in later.luck })
+    }
+
+    @Test
+    fun dayStemCannotSupplyItsOwnProfession() {
+        val c = snapshot("甲子", natalGanZhi = listOf("戊辰","戊午","甲寅","戊辰")).copy(daYun = null)
+        val work = read(c).work
+        assertTrue("职业方向未定" in work.natal)
+        assertFalse("日柱甲为比劫" in work.evidence)
+        assertTrue("尚未起运" in work.luck)
+    }
+
+    @Test
+    fun luckCannotSetTheLifeStageAndFinerPeriodsCannotRewriteEarlierLayers() {
+        val c = snapshot("丙寅", listOf("甲申","戊午","庚午"))
+        val a = read(c)
+        val b = read(c, AnalysisScope.MONTH)
+        val h = read(c, AnalysisScope.HOUR)
+        assertNull(a.work.month)
+        assertNotNull(b.work.month)
+        assertEquals(a.work, b.work.copy(month = null))
+        assertEquals(b.work, h.work)
+        val changeAge = c.copy(daYun = c.daYun!!.copy(startAge = 60, endAge = 69))
+        assertEquals(a.work, read(changeAge).work)
+        val saved = SavedForecast.capture(b, "2044", "2043")
+        assertEquals(saved, SavedForecast.pending(saved.pendingEntry()))
+        assertTrue(b.work.report() in saved.original())
+    }
+
+    @Test
+    fun aLaterYearMayBringAnAlternativeWithoutBackfillingNatalWork() {
+        val c = snapshot("庚申", natalGanZhi = listOf("壬子","壬子","甲寅","壬子")).copy(daYun = null)
+        val work = read(c).work
+        assertTrue("职业方向未定" in work.natal)
+        assertTrue("重资质与规范" in work.year)
+        assertFalse("重资质与规范" in work.natal)
+    }
+
+    @Test
+    fun repeatedSupportIsNotAnIndependentWorkEvent() {
+        val natal = listOf("庚申", "壬子", "甲寅", "甲寅")
+        val c = snapshot("壬子", listOf("壬子"), natal).copy(daYun = null)
+        val reading = read(c, AnalysisScope.MONTH).work
+        assertTrue("重资质与规范" in reading.natal)
+        assertFalse("审核" in requireNotNull(reading.month))
+    }
+
+    @Test
+    fun natalHypothesesAreStableAcrossSolarYearsAndDecades() {
+        for (i in 0L..9L) {
+            val birth = LocalDateTime.of(1976, 4, 8, 10, 20).plusDays(311L * i)
+            val paths = listOf(2000, 2013, 2034).map { year ->
+                val t = LocalDateTime.of(year, 4, 12, 0, 0)
+                val snapshot = GanZhiEngine.snapshot(birth, (i % 2).toInt(), t)
+                StructuredAnalysisEngine.analyze(snapshot, t, AnalysisScope.MONTH, "").work
+            }
+            assertEquals(1, paths.map { it.natal to it.evidence }.distinct().size)
+            assertTrue(paths.map { it.luck }.distinct().size > 1)
+        }
+    }
 }
