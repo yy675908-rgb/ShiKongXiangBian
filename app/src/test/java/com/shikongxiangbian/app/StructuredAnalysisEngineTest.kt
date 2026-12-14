@@ -573,4 +573,53 @@ class StructuredAnalysisEngineTest {
             assertTrue(paths.map { it.luck }.distinct().size > 1)
         }
     }
+
+    @Test
+    fun natalProfileKeepsBirthAndPeriodEvidenceSeparate() {
+        val c = snapshot("癸未", listOf("乙丑"))
+        val p = NatalInterpreter.assess(c.natal, c.gender)
+        assertEquals(16, p.items.map { it.title }.distinct().size)
+        assertEquals(4, p.items.groupBy { it.group }.size)
+        assertTrue(p.items.all { it.reading.isNotBlank() && it.evidence.isNotBlank() })
+        assertEquals(p, NatalInterpreter.assess(c.natal.reversed(), c.gender))
+        assertEquals(read(c).work.natal, p.items.single { it.title == "职业倾向" }.reading)
+        assertTrue(p.items.none { "流年" in it.evidence || "大运" in it.evidence })
+    }
+
+    @Test
+    fun luIsNotInferredFromPeerMainQi() {
+        for ((stem, branch) in "甲乙丙丁戊己庚辛壬癸".zip("寅卯巳午巳午申酉亥子")) {
+            assertEquals(branch.toString(), NatalInterpreter.lu(stem.toString()))
+        }
+        fun form(month: String): String {
+            val c = snapshot("甲申", natalGanZhi = listOf("壬子", month, "己巳", "辛未"))
+            return NatalInterpreter.assess(c.natal, c.gender).items.single { it.title == "格局" }.reading
+        }
+        assertTrue("杂气" in form("癸丑"))
+        assertFalse("建禄" in form("癸丑"))
+        assertTrue("建禄" in form("丙午"))
+    }
+
+    @Test
+    fun blossomReferencesRemainSeparateFromPartnerIndicators() {
+        for ((branches, flower) in mapOf("申子辰" to "酉","亥卯未" to "子","寅午戌" to "卯","巳酉丑" to "午")) {
+            for (branch in branches) assertEquals(flower, NatalInterpreter.blossom(branch.toString()))
+        }
+        val c = snapshot("甲辰", natalGanZhi = listOf("庚申","乙酉","壬辰","己酉"))
+        val m = NatalInterpreter.assess(c.natal, 1).items.associateBy { it.title }
+        val f = NatalInterpreter.assess(c.natal, 0).items.associateBy { it.title }
+        assertEquals(m["桃花"], f["桃花"])
+        assertTrue("月柱、时柱" in m.getValue("桃花").reading)
+        assertNotEquals(m["爱情与择偶"], f["爱情与择偶"])
+        assertNotEquals(m["子女与养育"], f["子女与养育"])
+        assertEquals(m["个人经济"], f["个人经济"])
+    }
+
+    @Test
+    fun laterWealthAloneCannotProveFamilyAssets() {
+        val c = snapshot("甲辰", natalGanZhi = listOf("甲寅","丙午","甲子","戊辰"))
+        val items = NatalInterpreter.assess(c.natal, 0).items.associateBy { it.title }
+        assertTrue("家境高低未定" in items.getValue("家境与物质支持").reading)
+        assertTrue("时柱戊" in items.getValue("个人经济").evidence)
+    }
 }

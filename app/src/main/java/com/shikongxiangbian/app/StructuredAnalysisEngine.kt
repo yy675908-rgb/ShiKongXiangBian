@@ -112,6 +112,8 @@ object StructuredAnalysisEngine {
     private val hai = setOf(pair("子", "未"), pair("丑", "午"), pair("寅", "巳"), pair("卯", "辰"), pair("申", "亥"), pair("酉", "戌"))
     private val po = setOf(pair("子", "酉"), pair("丑", "辰"), pair("寅", "亥"), pair("卯", "午"), pair("巳", "申"), pair("未", "戌"))
     internal fun branchesClash(a: String, b: String) = pair(a, b) in chong
+    internal fun branchesJoin(a: String, b: String) = pair(a, b) in liuHe
+    internal fun stemsJoin(a: String, b: String) = pair(a, b) in ganHe
 
     private val pairXing = setOf(
         pair("寅", "巳"), pair("巳", "申"), pair("寅", "申"),

@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -155,6 +156,7 @@ private fun V7App(
         bottomBar = {
             NavigationBar(containerColor = Color.White) {
                 NavigationBarItem(tab == 0, { tab = 0 }, { Icon(Icons.Outlined.AutoAwesome, null) }, label = { Text("取象") })
+                NavigationBarItem(tab == 3, { tab = 3 }, { Icon(Icons.Outlined.Dashboard, null) }, label = { Text("原局") })
                 NavigationBarItem(tab == 1, { tab = 1 }, { Icon(Icons.Outlined.History, null) }, label = { Text("记录") })
                 NavigationBarItem(tab == 2, { tab = 2 }, { Icon(Icons.Outlined.Settings, null) }, label = { Text("本命") })
             }
@@ -190,6 +192,7 @@ private fun V7App(
                     }
                 }
             )
+            3 -> NatalPage(Modifier.padding(padding), birth, gender, sect) { tab = 2 }
             1 -> V7RecordsPage(Modifier.padding(padding), entries) { saved, note, event, topics -> complete(saved, note, event, topics) }
             else -> V7SettingsPage(
                 modifier = Modifier.padding(padding),
@@ -474,6 +477,78 @@ private fun V7RecordsPage(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NatalPage(modifier: Modifier, birth: LocalDateTime?, gender: Int, sect: Int, openSettings: () -> Unit) {
+    val profile = remember(birth, gender, sect) {
+        birth?.let { runCatching {
+            NatalInterpreter.assess(GanZhiEngine.snapshot(it, gender, it, sect).natal, gender)
+        }.getOrNull() }
+    }
+    if (profile == null) {
+        Column(modifier.padding(18.dp)) {
+            Text("请先检查出生时间。")
+            Button(onClick = openSettings) { Text("本命设置") }
+        }
+        return
+    }
+    val prefs = androidx.compose.ui.platform.LocalContext.current
+        .getSharedPreferences("natal-reviews", android.content.Context.MODE_PRIVATE)
+    val key = "v1/$birth/$gender/$sect/"
+    val groups = profile.items.map { it.group }.distinct()
+    var section by rememberSaveable(key) { mutableIntStateOf(0) }
+    var ratings by remember(key) { mutableStateOf(profile.items.associate {
+        it.title to prefs.getInt(key + it.title, -1)
+    }) }
+    Column(modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        Spacer(Modifier.height(14.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("原局基本盘", fontWeight = FontWeight.Bold, fontSize = 25.sp, modifier = Modifier.weight(1f))
+            OutlinedButton(onClick = openSettings) { Text("本命设置") }
+        }
+        Text(profile.pillars.joinToString("　") { it.ganZhi }, color = GREEN_V7,
+            fontSize = 19.sp, fontWeight = FontWeight.Bold)
+        Text("传统取象试验 · 已核对 ${ratings.values.count { it >= 0 }}/${profile.items.size} 项",
+            fontSize = 13.sp, color = Color.Gray)
+        for (row in groups.indices.chunked(2)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                row.forEach { index ->
+                    FilterChip(selected = index == section, onClick = { section = index },
+                        modifier = Modifier.weight(1f), label = { Text(groups[index]) })
+                }
+            }
+        }
+        androidx.compose.runtime.key(section, key) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(profile.items.filter { it.group == groups[section] }, key = { it.title }) { item ->
+                    var expanded by rememberSaveable { mutableStateOf(false) }
+                    V7Section(item.title) {
+                        Text(item.reading, lineHeight = 23.sp)
+                        if (expanded) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(item.evidence, fontSize = 14.sp, color = GREEN_V7, lineHeight = 21.sp)
+                        }
+                        androidx.compose.material3.TextButton(onClick = { expanded = !expanded }) {
+                            Text(if (expanded) "收起依据" else "查看依据")
+                        }
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            listOf("符合", "不符", "待观察").forEachIndexed { i, text ->
+                                val selected = ratings[item.title] == i
+                                FilterChip(selected, onClick = {
+                                    val value = if (selected) -1 else i
+                                    ratings = ratings + (item.title to value)
+                                    prefs.edit().putInt(key + item.title, value).apply()
+                                }, label = { Text(text) })
+                            }
+                        }
+                    }
+                }
+                item { Text("原局只取出生四柱与传统六亲取法。评价单独保存在本机，不改写推断，不计入流年流月命中。", fontSize = 13.sp, color = Color.Gray) }
             }
         }
     }
