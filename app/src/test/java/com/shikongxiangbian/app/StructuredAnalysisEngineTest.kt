@@ -622,4 +622,51 @@ class StructuredAnalysisEngineTest {
         assertTrue("家境高低未定" in items.getValue("家境与物质支持").reading)
         assertTrue("时柱戊" in items.getValue("个人经济").evidence)
     }
+
+    @Test
+    fun sameVisibleRolesWithDifferentPositionsChangeTheBridge() {
+        fun get(year: String, month: String): NatalItem {
+            val c = snapshot("甲子", natalGanZhi = listOf(year,month,"甲子","壬子"))
+            return NatalInterpreter.assess(c.natal, 0).items.single { it.title == "全局生克" }
+        }
+        val middle = get("戊辰","庚申")
+        val outside = get("庚辰","戊申")
+        assertTrue(middle.toString(), "财生官杀再生印" in middle.reading)
+        assertFalse("财生官杀再生印" in outside.reading)
+        assertTrue("隔位" in outside.evidence)
+    }
+
+    @Test
+    fun partnerNearAndDistantCombinationsAreSeparate() {
+        fun get(year: String, month: String): NatalItem {
+            val c = snapshot("甲子", natalGanZhi = listOf(year,month,"己丑","丁卯"))
+            return NatalInterpreter.assess(c.natal,0).items.single { it.title == "爱情与择偶" }
+        }
+        val near = get("丙寅","甲寅")
+        val far = get("甲寅","丙寅")
+        assertTrue(near.toString(), "近合" in near.reading)
+        assertTrue(far.toString(), "隔位" in far.reading)
+    }
+
+    @Test
+    fun firstMonthlyWorkSignalDoesNotRewriteYearOrBirth() {
+        val c = snapshot("壬子", listOf("庚申"), listOf("壬子","壬子","甲寅","壬子")).copy(daYun = null)
+        val annual = read(c).work
+        val monthly = read(c, AnalysisScope.MONTH).work
+        assertEquals(annual, monthly.copy(month = null))
+        assertTrue(monthly.toString(), "重资质与规范" in requireNotNull(monthly.month))
+    }
+
+    @Test
+    fun familyAvailabilityAndDisruptionAreDistinct() {
+        fun family(date: String): String {
+            val b = LocalDateTime.parse(date)
+            val c = GanZhiEngine.snapshot(b, 0, b)
+            return NatalInterpreter.assess(c.natal,0).items.single { it.title == "家境与物质支持" }.reading
+        }
+        val clash = family("1987-09-18T05:00")
+        val other = family("1997-02-01T04:00")
+        assertTrue(clash, "逢冲" in clash)
+        assertNotEquals(clash, other)
+    }
 }

@@ -79,7 +79,7 @@ internal object WorkPathEngine {
         val birth = natal.sortedBy { it.label }.map { Site(it.label, it.gan, it.zhi, it.hiddenGan, true) }
         val day = birth.single { it.label == "日柱" }.stem
         val elements = Axis.entries.zip(generateSequence(day) { generates.getValue(it) }.take(5).toList()).toMap()
-        val month = birth.single { it.label == "月柱" }
+        val routes = NatalRoutes(birth)
         val input = layers.filter { it.label in setOf("大运", "流年", "流月") }.associate { l ->
             l.label to Site(l.label, l.ganZhi.take(1), l.ganZhi.takeLast(1), l.latentThemes.map { it.take(1) }, false)
         }
@@ -87,12 +87,8 @@ internal object WorkPathEngine {
         fun states(sites: List<Site>) = listOf(false, true).map { State(sites, elements, it) }
         val origin = states(birth)
         val candidates = patterns.filter { p -> origin.all { it.supports(p) } }
-        // Prefer roles at the month pillar, then leave equal alternatives tied.
-        val groups = candidates.groupBy { p ->
-            p.axes.count { axis -> elements[axis] == month.stem || elements[axis] == month.main &&
-                origin.all { month.label in it[axis].roots } }
-        }
-        val leaders = groups.maxByOrNull { it.key }?.value.orEmpty()
+        fun route(p: Pattern) = routes.between(elements.getValue(p.a), elements.getValue(p.b))
+        val leaders = routes.leaders(candidates, ::route)
         val base = when {
             leaders.isEmpty() -> "缺少能相互印证的条件，职业方向未定。"
             leaders.size > 2 -> "多种工作方式并列，职业方向未定。"
@@ -106,7 +102,10 @@ internal object WorkPathEngine {
         val evidence = buildList {
             add("原局透出、有根且未被制住的十神（不计日干）：${support.ifBlank { "无" }}。")
             if (leaders.size in 1..2) for (p in leaders) {
-                add("${p.a.label}与${p.b.label}并见，试取${p.title}。")
+                add("${p.a.label}与${p.b.label}并见，${route(p)?.detail}，试取${p.title}。")
+            }
+            for (p in candidates - leaders.toSet()) {
+                add("次选${p.title}，${route(p)?.detail}。")
             }
         }.joinToString("")
         val luckSite = input["大运"]
@@ -153,11 +152,17 @@ internal object WorkPathEngine {
             val layer = layers.single { it.label == "流月" }
             val now = states(yearSites + site)
             val monthly = common(year, now)
-            val relevant = (leaders + options).distinct().filter { p ->
+            val introduced = patterns.filter { p ->
+                p.axes.any { monthly[it] == Delta.OPEN } && year.none { it.supports(p) } && now.all { it.supports(p) }
+            }
+            val relevant = (leaders + options + introduced).distinct().filter { p ->
                 p.axes.any { it in monthly } && (year.all { it.supports(p) } || now.all { it.supports(p) })
             }
             val match = relevant.singleOrNull()
-            val link = if (match == null) "" else {
+            val link = if (introduced.size > 1) "本月出现多种新组合，暂不定主次。"
+            else if (introduced.size == 1 && introduced.single() !in leaders) {
+                "本月新出现的工作线索为${introduced.single().title}，仅供本月核对。"
+            } else if (match == null) "" else {
                 val y = annual.filterKeys { it in match.axes }
                 val m = monthly.filterKeys { it in match.axes }
                 // Root count alone cannot identify an event. Look for a separate

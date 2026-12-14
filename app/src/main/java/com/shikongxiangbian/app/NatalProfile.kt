@@ -104,22 +104,52 @@ internal object NatalInterpreter {
             else -> "月令以${main}为主气，藏干未稳定透出，暂不定格。"
         }
         add(structure, "格局", form, "日主${day.gan}，禄在${lu(day.gan)}，月令${month.zhi}。藏干依次为${month.hidden.map { it + god(it) }.names()}。除日干外，透出且有根可用：${revealed.names()}。月支新凑齐的三合三会：${groups.names()}。")
-        val pathways = listOfNotNull("官印相生".takeIf { duty && study }, "食伤生财".takeIf { output && money },
-            "财生官杀".takeIf { money && duty }, "印制食伤".takeIf { study && output },
-            "食伤制官杀".takeIf { output && duty }, "财制印".takeIf { money && study },
-            "官杀制比劫".takeIf { duty && peer })
-        add(structure, "全局生克", if (pathways.isEmpty()) "透干之间缺少稳定的生克组合，先看月令与日主的根。"
-            else "可见${pathways.names()}。", "透干取两种藏水算法均有根且未被制住者。"+evidence(*Role.entries.toTypedArray()))
-        val fortune = when {
-            output && money && duty -> "成果能换取资源，资源又带来责任。能否承接新增任务是关键。"
-            duty && study && output -> "既有制度和专业支持，又有表达与规范的冲突。关键在于能否把想法转成合规成果。"
-            duty && study -> "较容易借助规范和专业积累取得进展。若印的支撑减弱，外部要求更容易形成压力。"
-            output && money -> "较容易靠技能和产出拓展收入。若交付受阻，收入也容易受影响。"
-            peer && money -> "机会与资源分配相连，合作中的分配方式尤其重要。"
-            support.isEmpty() -> "日主缺少稳定根气，先看生扶能否持续，整体顺逆未定。"
-            else -> "可见自身支撑，尚不足以判断整体顺逆。"
+        val routes = NatalRoutes(sites)
+        val elements = Role.entries.zip(generateSequence(day.stem) {
+            StructuredAnalysisEngine.generates.getValue(it)
+        }.take(5).toList()).toMap()
+        fun route(a: Role, b: Role) = routes.between(elements.getValue(a), elements.getValue(b))
+        val choices = Role.entries.flatMap { a ->
+            Role.entries.filter { it.ordinal > a.ordinal }.mapNotNull { b -> route(a,b) }
         }
-        add(structure, "运势底色", fortune, "日主${day.gan}的根：${support.map { it.label + it.zhi }.names()}。透干组合：${pathways.names()}。此处只看原局。")
+        fun label(r: NatalRoutes.Route): String {
+            fun name(s: Site) = role(god(s.gan)).label
+            val middle = r.via
+            if (middle != null) return name(r.from) + "生" + name(middle) + "再生" + name(r.to)
+            val action = if (StructuredAnalysisEngine.generates[r.from.stem] == r.to.stem) "生" else "制"
+            return name(r.from) + action + name(r.to)
+        }
+        val leaders = routes.leaders(choices) { it }
+        val lead = leaders.singleOrNull()
+        val pathways = leaders.map(::label)
+        val reasoning = choices.joinToString("。") {
+            (if (it in leaders) "优先看" else "次看") + label(it) + "，" + it.detail
+        }
+        val outline = when {
+            leaders.isEmpty() -> "稳定透干不足以组成主线，保留月令与藏干线索。"
+            lead == null -> "${pathways.names()}并列，暂不区分主次。"
+            lead.via != null -> "先看${label(lead)}，中间一环能否承接是关键。"
+            lead.contested -> "先看${label(lead)}，所坐地支逢冲，作用是否持续待核对。"
+            !lead.adjacent -> "${label(lead)}隔位，直接作用较难确定。"
+            else -> "先看${label(lead)}，两干相邻。"
+        }
+        val basis = reasoning + "。"+evidence(*Role.entries.toTypedArray())
+        add(structure, "全局生克", outline, basis)
+        val mainPair = lead?.let { setOf(role(god(it.from.gan)), role(god(it.to.gan))) }
+        fun primary(a: Role, b: Role) = mainPair == setOf(a,b) && lead?.via == null
+        val wealthBridge = route(Role.MONEY, Role.STUDY)?.via != null
+        val fortune = when {
+            wealthBridge -> "资源更可能先用于取得资格或承担职责，再换来专业支持。"
+            lead?.via != null -> "主要条件要经过${role(god(lead.via.gan)).label}衔接，单看两端容易误判。"
+            lead != null && (lead.contested || !lead.adjacent) -> "主要组合有牵制，不能直接按顺畅或受阻定性。"
+            primary(Role.DUTY, Role.STUDY) -> "较容易借助规范和专业积累取得进展。"
+            primary(Role.OUTPUT, Role.MONEY) -> "收入机会较依赖能否把技能转化为可交付的成果。"
+            primary(Role.SELF, Role.MONEY) -> "合作中的资源分配较突出。"
+            primary(Role.MONEY, Role.STUDY) -> "眼前回报与长期学习投入之间容易出现取舍。"
+            support.isEmpty() -> "日主缺少稳定根气，先看生扶能否持续，整体顺逆未定。"
+            else -> "单凭当前组合，整体顺逆未定。"
+        }
+        add(structure, "运势底色", fortune, "日主${day.gan}的根：${support.map { it.label + it.zhi }.names()}。"+basis)
 
         val tension = when {
             duty && peer && study -> "既重视自己的判断，也在意外部标准。意见冲突时，倾向先找依据再决定是否接受。"
@@ -139,20 +169,41 @@ internal object NatalInterpreter {
         val mentors = early.filter { local(it, Role.STUDY) }
         val rules = early.filter { local(it, Role.DUTY) }
         val earlyInfo = early.joinToString("。") { "${it.name}，天干${god(it.gan)}，支中主气${it.mainGod(day.gan)}" }
-        add(family, "家境与物质支持", when {
-            assets.size == 2 -> "年、月两处都有财的支撑，倾向于早年能动用家庭资源。"
-            assets.isNotEmpty() && mentors.isNotEmpty() -> "早年支持兼有物质投入与教育投入。"
-            assets.isNotEmpty() -> "家庭物质支持有线索，能否长期持续未定。"
-            mentors.isNotEmpty() -> "教育或长辈指导的线索更明显，家庭财富水平未定。"
-            else -> "年月缺少明确的物质支持线索，家境高低未定。"
-        }, earlyInfo + "。只取年月有根可用的财、印透干及有效主气。"+evidence(Role.MONEY, Role.STUDY))
+        fun accessible(s: Site, r: Role): Boolean {
+            val element = elements.getValue(r)
+            return day in roots(element) || (s in anchors(r) && stemsJoin(s.gan, day.gan)) ||
+                branchesJoin(s.zhi, day.zhi)
+        }
+        val resourceSites = (assets + mentors).distinct()
+        val disrupted = resourceSites.filter { s -> sites.any { branchesClash(it.zhi,s.zhi) } }
+        val cash = assets.any { accessible(it, Role.MONEY) }
+        val education = mentors.any { accessible(it, Role.STUDY) }
+        val familyBasis = earlyInfo + "。" + resourceSites.joinToString("。") { relations(it) } +
+            "。财、印分别查看日支有根、透干合日或地支合日。财与日柱联系${if (cash) "可见" else "未明"}，印与日柱联系${if (education) "可见" else "未明"}。" +
+            evidence(Role.MONEY, Role.STUDY)
+        val resource = when {
+            assets.size == 2 -> "年月均有财的线索。"
+            assets.isNotEmpty() -> "物质资源线索集中在${assets.single().label}。"
+            else -> "年月缺少明确的物质资源线索，家境高低未定。"
+        }
+        val access = when {
+            disrupted.isNotEmpty() -> "支持来源逢冲，优先核对家庭投入是否曾中断或改变。"
+            cash && education -> "本人较可能同时得到生活费用和学习支持。"
+            cash -> "较可能直接得到生活费用支持。"
+            education -> "较可能得到长辈指导或学习机会，现金支持未明。"
+            assets.isNotEmpty() -> "家庭资源能否由本人支配未定。"
+            else -> ""
+        }
+        add(family, "家境与物质支持", resource + access,
+            familyBasis + "。父母的投入意愿和家庭资产规模无法从这些条件单独确定。")
         add(family, "早年起点", when {
-            mentors.isNotEmpty() && rules.isNotEmpty() -> "较可能从长辈指导、正规教育和明确的培养要求中获得起步机会。"
-            mentors.isNotEmpty() -> "起步较依赖长辈带领、知识或学习机会。"
-            rules.isNotEmpty() -> "早年更容易先接触明确的规矩、责任与考核要求。"
-            assets.isNotEmpty() -> "起步条件较偏向可实际调配的物质资源。"
-            else -> "早年能借助哪种资源暂不清楚。"
-        }, earlyInfo + "。年月印星落点：${mentors.map { it.name }.names()}。官杀落点：${rules.map { it.name }.names()}。")
+            disrupted.isNotEmpty() -> "早期支持有变动线索，能否持续依靠家庭起步未定。"
+            education && rules.isNotEmpty() -> "起步机会偏向长辈引导下的正规培养和考核。"
+            education -> "起步更可能借助长辈指导和学习机会。"
+            cash -> "早期更可能借助家庭提供的启动资金。"
+            rules.isNotEmpty() -> "早年规矩和责任较突出，能否带来起步机会未定。"
+            else -> "早年可借用的资源未定。"
+        }, familyBasis + "。年月官杀落点：${rules.map { it.name }.names()}。")
         add(family, "家庭相处", when {
             branchesClash(year.zhi, month.zhi) -> "长辈之间的安排可能不一致，家庭事务需要反复协调。"
             branchesJoin(year.zhi, month.zhi) -> "两代人的安排容易相互牵动，个人选择可能较多考虑家庭意见。"
@@ -175,34 +226,54 @@ internal object NatalInterpreter {
         }, "年月比劫落点：${kin.map { it.name }.names()}。"+relations(day)+"。"+evidence(Role.SELF))
 
         val path = "学业与事业"
+        // Competing readings must be compared within their domain as well.
+        fun select(vararg pairs: Pair<Role, Role>): List<NatalRoutes.Route> =
+            routes.leaders(pairs.mapNotNull { route(it.first, it.second) }) { it }
+        val school = select(Role.STUDY to Role.DUTY, Role.STUDY to Role.OUTPUT, Role.STUDY to Role.MONEY)
+        val learning = school.singleOrNull()
         add(path, "学业", when {
-            study && output -> "学习与表达相连，适合通过复述、写作或实践检验理解。"
-            study && duty -> "更适合有课程、导师和阶段考核的学习方式。"
+            wealthBridge -> "学习投入较可能围绕岗位要求或资格取得展开。"
+            school.size > 1 -> "几种学习动因并存，暂不定主导方式。"
+            learning?.contested == true -> "学习支持所依托的宫位逢冲，先核对学习安排是否反复调整。"
+            learning != null && !learning.adjacent && learning.via == null -> "印与相关透干隔位，暂不推断学习方式。"
+            learning != null && learning == route(Role.STUDY, Role.MONEY) -> "学习时间或费用与眼前收入可能有取舍。"
+            learning != null && learning == route(Role.STUDY, Role.OUTPUT) -> "偏向先系统吸收，再通过写作、讲解或实践检验理解。"
+            learning != null -> "较偏向有课程、导师和阶段考核的学习方式。"
             study -> "较偏向先系统吸收知识，再独立应用。"
             output -> "更容易在动手解决问题和输出成果时掌握知识。"
             else -> "学习路径未定，无法据此判断学历。"
-        }, evidence(Role.STUDY, Role.OUTPUT, Role.DUTY))
+        }, basis)
         val work = WorkPathEngine.assess(ordered, emptyList())
         add(path, "职业倾向", work.natal, work.evidence)
         add(path, "事业发展", when {
-            duty && study && money -> "专业资格、组织责任与资源管理相连，发展方向偏向专业管理。"
-            duty && study -> "较适合凭专业积累承担更明确的职责，资格与评价标准影响发展。"
-            money && output -> "较适合以可交付的技能或产品扩大业务。"
-            duty && output -> "成果要接受明确标准的检验，技术执行与质量把关较突出。"
-            duty -> "较看重明确的职责边界和考核方式。"
-            peer && output -> "较适合与人分工完成项目。"
+            wealthBridge -> "发展机会较可能来自承担资源管理职责后获得的专业资质或组织支持。"
+            leaders.size > 1 -> "发展条件并列，暂不判断主要晋升途径。"
+            lead?.contested == true -> "主要条件逢冲，先核对职责或合作安排能否持续。"
+            lead != null && !lead.adjacent && lead.via == null -> "主要条件隔位，职业倾向能否转化为发展机会未定。"
+            primary(Role.DUTY, Role.STUDY) -> "较适合凭专业积累承担更明确的职责，资格与评价标准影响发展。"
+            primary(Role.MONEY, Role.OUTPUT) -> "较适合以可交付的技能或产品扩大业务。"
+            primary(Role.DUTY, Role.OUTPUT) -> "成果需要经过明确标准的检验，技术执行与质量把关较突出。"
+            primary(Role.MONEY, Role.DUTY) -> "发展机会较依赖预算和项目责任的扩大。"
+            primary(Role.SELF, Role.OUTPUT) -> "较适合与人分工完成项目。"
             else -> "独立经营和组织内发展的倾向暂难区分。"
-        }, evidence(Role.DUTY, Role.STUDY, Role.OUTPUT, Role.MONEY, Role.SELF))
+        }, basis)
+        val earnings = select(Role.MONEY to Role.OUTPUT, Role.MONEY to Role.DUTY, Role.MONEY to Role.SELF)
+        val income = earnings.singleOrNull()
         val moneyStars = anchors(Role.MONEY).map { god(it.gan) }.toSet()
         add(path, "个人经济", when {
-            money && output -> "收入较容易与个人技能、交付量和兑现能力相连。"
-            money && duty -> "收入与岗位职责、资源调配的联系较强。"
+            earnings.size > 1 -> "收入线索并列，主次来源未定。"
+            income?.contested == true -> "收入相关宫位逢冲，先核对报酬结算或分配是否有变动。"
+            income != null && income.via != null -> "同辈协作需经过成果交付才能转成收入。"
+            income != null && !income.adjacent -> "财与收入相关透干隔位，主要收入来源未定。"
+            income != null && income == route(Role.MONEY, Role.SELF) -> "个人可留存的收入较受共同开支和分配方式影响。"
+            income != null && income == route(Role.MONEY, Role.OUTPUT) -> "收入较容易与个人技能、交付量和兑现能力相连。"
+            income != null -> "收入与岗位职责、资源调配的联系较强。"
             moneyStars == setOf("正财") -> "财星以正财为主，收入模式偏向持续、约定明确的报酬。"
             moneyStars == setOf("偏财") -> "财星以偏财为主，收入模式偏向项目或机会带来的回报。"
             money -> "正偏财并见，可能兼有连续收入与项目收入。"
             sites.any { it.hidden.any { g -> role(god(g)) == Role.MONEY } } -> "财见于藏干，未形成稳定透干，收入来源与积累能力未定。"
             else -> "缺少明确的收入来源线索。"
-        }, evidence(Role.MONEY, Role.OUTPUT, Role.DUTY))
+        }, basis)
 
         val ties = "感情与子女"
         val flowers = listOf(year, day).map { source ->
@@ -216,14 +287,27 @@ internal object NatalInterpreter {
         val partner = if (gender == 0) Role.DUTY else Role.MONEY
         val palace = role(day.mainGod(day.gan))
         val linked = stems.filter { stemsJoin(it.gan, day.gan) && it in anchors(partner) }
-        add(ties, "爱情与择偶", when {
-            linked.isNotEmpty() -> "伴侣星透出且与日干相合，容易把重要关系纳入个人决定。"
-            palace == partner && hasMain(day, partner) -> "伴侣星落在日支主气，较在意伴侣在日常生活中的实际参与。"
-            ready(partner) -> "伴侣星在外柱有支撑，关系中的期待和对方承担的角色较明确。"
-            else -> "伴侣星缺少稳定透出，择偶偏好未定。"
-        }, "传统取${partner.label}为伴侣星。与日干相合的有效伴侣星：${linked.map { it.name }.names()}。"+evidence(partner))
         val clash = (sites-day).any { branchesClash(day.zhi,it.zhi) }
         val joined = (sites-day).any { branchesJoin(day.zhi,it.zhi) }
+        val near = linked.filter { it != year }
+        val seated = palace == partner && hasMain(day, partner)
+        val concealed = day.hidden.filter { role(god(it)) == partner && day in roots(ganElement.getValue(it)) }
+        val partnerSites = sites.filter { local(it, partner) }
+        val linkedPalace = partnerSites.filter { it != day && branchesJoin(it.zhi, day.zhi) }
+        val opposed = partnerSites.filter { it != day && branchesClash(it.zhi, day.zhi) }
+        add(ties, "爱情与择偶", when {
+            near.size > 1 || (opposed.isNotEmpty() && linkedPalace.isNotEmpty()) ->
+                "伴侣线索指向不同位置，暂不认定单一择偶偏好。"
+            opposed.isNotEmpty() && (near.isNotEmpty() || seated) ->
+                "吸引与生活安排之间有冲突线索，优先核对确定关系后是否需要调整住处或分工。"
+            near.isNotEmpty() && seated -> "伴侣星既合日干又落日支主气，偏重共同生活和共同决策。"
+            near.isNotEmpty() -> "伴侣星近合日干，较可能在个人重大决定中考虑对方意见。"
+            linkedPalace.isNotEmpty() -> "伴侣星所在宫与日支相合，偏重能融入日常生活的对象。"
+            seated -> "伴侣星落在日支主气，较在意伴侣在日常生活中的实际参与。"
+            concealed.isNotEmpty() -> "伴侣星藏在日支次气，择偶偏好缺少进一步印证。"
+            linked.isNotEmpty() -> "年干与日干隔位相合，暂不推断相处亲密程度。"
+            else -> "伴侣星与日柱缺少直接印证，择偶偏好未定。"
+        }, "传统取${partner.label}为伴侣星。近合：${near.map { it.name }.names()}。隔位合：${(linked-near.toSet()).map { it.name }.names()}。"+relations(day)+"。"+evidence(partner))
         add(ties, "伴侣相处", when {
             clash && joined -> "共同生活中既有牵连也有调整，需协调彼此与外部安排。"
             clash -> "日常安排容易受到其他家庭或工作事务牵动。"
@@ -238,8 +322,7 @@ internal object NatalInterpreter {
         add(ties, "子女与养育", when {
             local(hour, child) && branchesClash(day.zhi, hour.zhi) -> "子女宫与日支相冲，养育事务可能需要调整个人生活安排。"
             local(hour, child) -> "子女星在时柱有直接落点，倾向亲自参与养育。"
-            local(hour, Role.DUTY) -> "养育取向偏向建立规则与责任感。"
-            local(hour, Role.STUDY) -> "养育取向偏向指导学习和提供照顾。"
+            sites.any { it != hour && local(it, child) && branchesJoin(it.zhi, hour.zhi) } -> "子女星所在宫与时支相合，可核对养育中是否有其他家庭成员参与。"
             else -> "时柱与子女星的联系较弱，养育方式未定。"
         }, "时柱${hour.gan}${hour.zhi}，主气${hour.mainGod(day.gan)}。传统取${child.label}为子女星。"+relations(hour)+"。"+evidence(child))
         return NatalProfile(ordered, list)

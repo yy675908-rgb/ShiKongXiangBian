@@ -498,7 +498,7 @@ private fun NatalPage(modifier: Modifier, birth: LocalDateTime?, gender: Int, se
     }
     val prefs = androidx.compose.ui.platform.LocalContext.current
         .getSharedPreferences("natal-reviews", android.content.Context.MODE_PRIVATE)
-    val key = "v1/$birth/$gender/$sect/"
+    val key = "v2/$birth/$gender/$sect/"
     val groups = profile.items.map { it.group }.distinct()
     var section by rememberSaveable(key) { mutableIntStateOf(0) }
     var ratings by remember(key) { mutableStateOf(profile.items.associate {
