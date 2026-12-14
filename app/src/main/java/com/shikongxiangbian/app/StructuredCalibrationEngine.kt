@@ -71,7 +71,8 @@ object StructuredCalibrationEngine {
             "V9", identity(saved.signature), saved.scope.name, saved.period.toString(),
             plain.ruleKey.orEmpty(), verified?.name.orEmpty(), reviewedAt.toString(), actual.joinToString(","), sanitize(actualEvent)
         ).joinToString("|")
-        val updated = if (memoryRaw.isBlank()) row else memoryRaw.trimEnd() + "\n" + row
+        val audit = ForecastAudit.row(saved, reviewedAt, topics, verified)
+        val updated = listOfNotNull(memoryRaw.trimEnd().ifBlank { null }, row, audit).joinToString("\n")
         val after = history(updated, saved.signature, saved.period + 1, reviewedAt).summary
         val topicResults = plain.outlooks.filter { it.topic.isNotEmpty() }.mapNotNull { forecast ->
             val check = topics.singleOrNull { it.topic == forecast.topic } ?: return@mapNotNull null

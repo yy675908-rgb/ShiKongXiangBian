@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -131,7 +132,7 @@ private fun V7App(
         else -> "这个日期无法排盘。"
     }
     // 实际事件只追加校正；同一次取象的原文不因保存结果而重算。
-    val reading = remember(snapshot, target, scope) {
+    val reading = remember(snapshot, target, scope, memoryRaw) {
         if (snapshot != null && target != null) StructuredAnalysisEngine.analyze(snapshot, target, scope, memoryRaw) else null
     }
 
@@ -155,6 +156,7 @@ private fun V7App(
         bottomBar = {
             NavigationBar(containerColor = Color.White) {
                 NavigationBarItem(tab == 0, { tab = 0 }, { Icon(Icons.Outlined.AutoAwesome, null) }, label = { Text("取象") })
+                NavigationBarItem(tab == 3, { tab = 3 }, { Icon(Icons.Outlined.Dashboard, null) }, label = { Text("原局") })
                 NavigationBarItem(tab == 1, { tab = 1 }, { Icon(Icons.Outlined.History, null) }, label = { Text("记录") })
                 NavigationBarItem(tab == 2, { tab = 2 }, { Icon(Icons.Outlined.Settings, null) }, label = { Text("本命") })
             }
@@ -190,6 +192,7 @@ private fun V7App(
                     }
                 }
             )
+            3 -> NatalPage(Modifier.padding(padding), birth, gender, sect) { tab = 2 }
             1 -> V7RecordsPage(Modifier.padding(padding), entries) { saved, note, event, topics -> complete(saved, note, event, topics) }
             else -> V7SettingsPage(
                 modifier = Modifier.padding(padding),
@@ -255,6 +258,17 @@ private fun V7AnalysisPage(
             val plain = pinned?.plain ?: reading.plain
             item { V7Plain(plain, pinned != null, onPin) }
             item {
+                V7Section("职业取象 · 试验") {
+                    val work = reading.work
+                    V7Sub("原局倾向", work.natal)
+                    V7Sub("大运影响", work.luck)
+                    V7Sub("流年变化", work.year)
+                    work.month?.let { V7Sub("流月变化", it) }
+                    if (showDetails) V7Sub("推测依据", work.evidence)
+                    Text("职业方向是假设，单独核对，不计入主事命中。", fontSize = 12.sp, color = Color.Gray)
+                }
+            }
+            item {
                 OutlinedButton(onClick = { showDetails = !showDetails }, modifier = Modifier.fillMaxWidth()) {
                     Text(if (showDetails) "收起依据" else "查看依据和排盘")
                 }
@@ -265,11 +279,11 @@ private fun V7AnalysisPage(
                 item { V7Natal(reading.natal) }
                 item { V7Layers(reading.layers) }
                 item { V7Palaces(reading.palaces) }
-                item { V7Section("往期核对") { Text(reading.memoryBefore, lineHeight = 20.sp) } }
+                item { V7Section("同一命盘与时段层级的往期核对") { Text(reading.memoryBefore, lineHeight = 20.sp) } }
             }
             item {
                 V7Section("核对实际情况") {
-                    ReviewForm(plain, reading.signature + dateText, onSaveAndCalibrate)
+                    ReviewForm(plain, reading.signature + dateText, true, onSaveAndCalibrate)
                     if (lastCorrection.isNotBlank()) {
                         Text(lastCorrection, lineHeight = 20.sp)
                         Text(lastMemoryAfter, fontSize = 13.sp, color = Color.Gray)
@@ -289,7 +303,7 @@ private fun V7Plain(plain: PlainReading, pinned: Boolean, onPin: () -> Unit) {
             if (plain.alternatives.isNotEmpty()) plain.limit?.let { Text(it, fontSize = 13.sp) }
         } else {
             for (outlook in plain.outlooks) {
-                val line = if (outlook.topic.isEmpty()) "事情和吉凶都分不清" else outlook.line
+                val line = if (outlook.topic.isEmpty()) "主事未定" else outlook.line
                 Text(line, fontSize = 19.sp, fontWeight = FontWeight.Bold, color = INK_V7, lineHeight = 27.sp)
                 if (outlook.summary.isNotEmpty()) Text(outlook.summary, lineHeight = 22.sp)
             }
@@ -382,7 +396,7 @@ private fun V7Palaces(palaces: List<PalaceActivation>) {
 
 @Composable
 private fun ReviewForm(
-    plain: PlainReading, formId: String, onSave: (String, EventReview?, List<TopicReview>) -> Unit
+    plain: PlainReading, formId: String, primary: Boolean, onSave: (String, EventReview?, List<TopicReview>) -> Unit
 ) {
     val outlooks = plain.outlooks.filter { it.topic.isNotEmpty() }
     // An old pinned forecast can disappear after review, revealing a new reading for the same date.
@@ -392,9 +406,9 @@ private fun ReviewForm(
     var matches by rememberSaveable(formId, topicsKey) { mutableStateOf(IntArray(outlooks.size) { -1 }) }
     var outcomes by rememberSaveable(formId, topicsKey) { mutableStateOf(IntArray(outlooks.size) { -1 }) }
     for ((index, forecast) in outlooks.withIndex()) {
-        Text("实际涉及“${forecast.topic}”吗？", fontSize = 14.sp)
+        Text(if (primary) "“${forecast.topic}”是这段时间的主要事情吗？" else "实际涉及“${forecast.topic}”吗？", fontSize = 14.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("不涉及", "涉及").forEachIndexed { choice, label ->
+            (if (primary) listOf("不是主事", "是主事") else listOf("不涉及", "涉及")).forEachIndexed { choice, label ->
                 FilterChip(selected = matches[index] == choice, onClick = {
                     matches = matches.copyOf().also { it[index] = if (matches[index] == choice) -1 else choice }
                     outcomes = outcomes.copyOf().also { it[index] = -1 }
@@ -458,11 +472,83 @@ private fun V7RecordsPage(
                 if (expanded) {
                     Text(lines.drop(1).filterNot { it in preview.lines() }.joinToString("\n"), lineHeight = 20.sp)
                     if (saved != null) {
-                        ReviewForm(saved.plain, record) { note, event, topics ->
+                        ReviewForm(saved.plain, record, saved.signature.split(",").any { it == "engine=flow-1.0.1" || it == "engine=flow-1.1.0" }) { note, event, topics ->
                             onComplete(saved, note, event, topics)
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NatalPage(modifier: Modifier, birth: LocalDateTime?, gender: Int, sect: Int, openSettings: () -> Unit) {
+    val profile = remember(birth, gender, sect) {
+        birth?.let { runCatching {
+            NatalInterpreter.assess(GanZhiEngine.snapshot(it, gender, it, sect).natal, gender)
+        }.getOrNull() }
+    }
+    if (profile == null) {
+        Column(modifier.padding(18.dp)) {
+            Text("请先检查出生时间。")
+            Button(onClick = openSettings) { Text("本命设置") }
+        }
+        return
+    }
+    val prefs = androidx.compose.ui.platform.LocalContext.current
+        .getSharedPreferences("natal-reviews", android.content.Context.MODE_PRIVATE)
+    val key = "v2/$birth/$gender/$sect/"
+    val groups = profile.items.map { it.group }.distinct()
+    var section by rememberSaveable(key) { mutableIntStateOf(0) }
+    var ratings by remember(key) { mutableStateOf(profile.items.associate {
+        it.title to prefs.getInt(key + it.title, -1)
+    }) }
+    Column(modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        Spacer(Modifier.height(14.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("原局基本盘", fontWeight = FontWeight.Bold, fontSize = 25.sp, modifier = Modifier.weight(1f))
+            OutlinedButton(onClick = openSettings) { Text("本命设置") }
+        }
+        Text(profile.pillars.joinToString("　") { it.ganZhi }, color = GREEN_V7,
+            fontSize = 19.sp, fontWeight = FontWeight.Bold)
+        Text("传统取象试验 · 已核对 ${ratings.values.count { it >= 0 }}/${profile.items.size} 项",
+            fontSize = 13.sp, color = Color.Gray)
+        for (row in groups.indices.chunked(2)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                row.forEach { index ->
+                    FilterChip(selected = index == section, onClick = { section = index },
+                        modifier = Modifier.weight(1f), label = { Text(groups[index]) })
+                }
+            }
+        }
+        androidx.compose.runtime.key(section, key) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(profile.items.filter { it.group == groups[section] }, key = { it.title }) { item ->
+                    var expanded by rememberSaveable { mutableStateOf(false) }
+                    V7Section(item.title) {
+                        Text(item.reading, lineHeight = 23.sp)
+                        if (expanded) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(item.evidence, fontSize = 14.sp, color = GREEN_V7, lineHeight = 21.sp)
+                        }
+                        androidx.compose.material3.TextButton(onClick = { expanded = !expanded }) {
+                            Text(if (expanded) "收起依据" else "查看依据")
+                        }
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            listOf("符合", "不符", "待观察").forEachIndexed { i, text ->
+                                val selected = ratings[item.title] == i
+                                FilterChip(selected, onClick = {
+                                    val value = if (selected) -1 else i
+                                    ratings = ratings + (item.title to value)
+                                    prefs.edit().putInt(key + item.title, value).apply()
+                                }, label = { Text(text) })
+                            }
+                        }
+                    }
+                }
+                item { Text("原局只取出生四柱与传统六亲取法。评价单独保存在本机，不改写推断，不计入流年流月命中。", fontSize = 13.sp, color = Color.Gray) }
             }
         }
     }

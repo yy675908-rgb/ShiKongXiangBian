@@ -18,6 +18,7 @@ internal data class SavedForecast(
         for (outlook in plain.outlooks) {
             val label = if (plain.outlooks.size == 1) outlook.fortune.label else outlook.line
             appendLine("【吉凶】$label")
+            if (outlook.summary.isNotBlank()) appendLine("【判断】${outlook.summary}")
         }
         when {
             plain.matter != null && plain.outlooks.isNotEmpty() -> appendLine("【可能的事】${plain.matter}")
@@ -54,7 +55,7 @@ internal data class SavedForecast(
 
         fun capture(reading: StructuredReading, date: String, savedAt: String): SavedForecast =
             SavedForecast(date, savedAt, reading.scope, reading.period, reading.signature, reading.plain,
-                reading.natal.visibleHidden + " " + reading.layers.joinToString("、") { it.label + it.ganZhi })
+                reading.natal.visibleHidden + " " + reading.layers.joinToString("、") { it.label + it.ganZhi } + "\n【职业取象试验】\n" + reading.work.report())
 
         fun pending(entry: String): SavedForecast? {
             val prefix = when {

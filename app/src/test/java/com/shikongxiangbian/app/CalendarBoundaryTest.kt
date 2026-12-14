@@ -46,4 +46,18 @@ class CalendarBoundaryTest {
         assertEquals(index(late, AnalysisScope.HOUR, 2), index(midnight, AnalysisScope.HOUR, 2))
         assertNotEquals(index(late.minusHours(1), AnalysisScope.HOUR, 2), index(late, AnalysisScope.HOUR, 2))
     }
+
+    @Test
+    fun priorMonthIsMeasuredAtSolarBoundaryNotGregorianDate() {
+        val jie = Solar.fromYmdHms(2031, 2, 16, 12, 0, 0).lunar.getPrevJie(false).solar
+        val start = LocalDateTime.of(jie.year, jie.month, jie.day, jie.hour, jie.minute, jie.second)
+        val prior = chart(start.minusSeconds(1))
+        for (target in listOf(start, start.plusDays(20))) {
+            val c = chart(target)
+            val old = requireNotNull(GanZhiEngine.previousMonth(c, target))
+            assertEquals(prior.dynamic.take(2), old.dynamic.take(2))
+            assertNotEquals(c.dynamic.first().ganZhi, old.dynamic.first().ganZhi)
+        }
+        assertNull(GanZhiEngine.previousMonth(chart(birth), birth))
+    }
 }

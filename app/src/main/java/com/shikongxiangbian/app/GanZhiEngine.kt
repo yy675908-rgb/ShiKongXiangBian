@@ -131,6 +131,17 @@ object GanZhiEngine {
     }
 
     /** Identifies an actual observation period, even when two dates in it are saved separately. */
+    // Sample immediately before the latest 节, including across 立春 and changes of 大运.
+    internal fun previousMonth(c: AnalysisSnapshot, target: LocalDateTime): AnalysisSnapshot? {
+        val birth = c.birth ?: return null
+        val start = Solar.fromYmdHms(target.year, target.monthValue, target.dayOfMonth,
+            target.hour, target.minute, target.second).lunar.getPrevJie(false).solar
+        val t = LocalDateTime.of(start.year, start.month, start.day, start.hour, start.minute, start.second).minusSeconds(1)
+        if (t < birth || t >= target) return null
+        val previous = snapshot(birth, c.gender, t, c.lateZiSect)
+        return previous.takeIf { periodIndex(it, t, AnalysisScope.MONTH) + 1 == periodIndex(c, target, AnalysisScope.MONTH) }
+    }
+
     internal fun periodIndex(snapshot: AnalysisSnapshot, target: LocalDateTime, scope: AnalysisScope): Long {
         val date = target.toLocalDate()
         return when (scope) {
