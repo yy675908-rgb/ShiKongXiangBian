@@ -128,14 +128,15 @@ class StructuredAnalysisEngineTest {
             LocalDateTime.of(2044, 7, 1, 12, 0), AnalysisScope.YEAR, "").plain
 
         val home = read("己巳")
-        assertEquals(listOf("日常生活"), home.directions)
-        assertTrue("日柱壬寅的地支关系为刑＋害" in home.reason)
+        assertEquals(listOf("学业或工作要求"), home.directions)
+        assertTrue("月令丑藏己，到流年己巳才透出正官" in home.reason)
         val claims = read("庚辰")
-        assertEquals(listOf("工作审批"), claims.directions)
+        assertTrue(claims.directions.isEmpty())
+        assertTrue("只重复已有作用" in claims.reason)
         assertNull(claims.matter)
         assertTrue("月柱天干辛为正印" in claims.reason && "丑中主气为正官" in claims.reason)
         val third = read("甲辰")
-        assertEquals(listOf("合作创作"), third.directions)
+        assertEquals(listOf("表达或创作"), third.directions)
         assertTrue(third.reason.contains("时柱癸卯的地支关系为害"))
     }
 
@@ -445,7 +446,7 @@ class StructuredAnalysisEngineTest {
     @Test
     fun mixedOutlookShowsBothEffectsAndDoesNotMeanUnknown() {
         val target = LocalDateTime.of(2031, 10, 25, 21, 20)
-        val chart = GanZhiEngine.snapshot(LocalDateTime.of(1981, 9, 11, 4, 14), 0, target)
+        val chart = GanZhiEngine.snapshot(LocalDateTime.of(1981, 11, 10, 4, 14), 0, target)
         val forecast = StructuredAnalysisEngine.analyze(chart, target, AnalysisScope.YEAR, "").plain.outlooks.single()
         assertEquals(Fortune.MIXED, forecast.fortune)
         assertTrue(forecast.summary.contains("表达和作品方面较顺"))
@@ -648,6 +649,66 @@ class StructuredAnalysisEngineTest {
         for (i in 1..2) memory = StructuredCalibrationEngine.calibrate(old.copy(period = day.period - i),
             "", memory, EventReview.MISSED, whenTested.minusDays(1)).memoryRaw
         assertEquals(day.plain, StructuredAnalysisEngine.analyze(chart, whenTested, AnalysisScope.DAY, memory).plain)
+    }
+
+    @Test
+    fun aLostFunctionOutranksTwoOrdinaryRootGains() {
+        val target = LocalDateTime.of(2031, 10, 25, 21, 20)
+        val chart = GanZhiEngine.snapshot(LocalDateTime.of(1981, 9, 11, 4, 14), 0, target)
+        val read = StructuredAnalysisEngine.analyze(chart, target, AnalysisScope.YEAR, "").plain
+        assertEquals(listOf("钱款收支"), read.directions)
+        assertTrue("制住原先能起作用的火" in read.reason)
+        assertEquals(Fortune.ADVERSE, read.outlooks.single().fortune)
+    }
+
+    private fun shifts(chart: AnalysisSnapshot, scope: AnalysisScope): List<Transition> {
+        val layers = StructuredAnalysisEngine.analyze(chart, whenTested, scope, "").layers
+        return ChartDynamics.compare(chart, layers).transitions(chart, layers.last())
+    }
+
+    @Test
+    fun aNewElementNeedsItsOwnBackingAndCannotReappearEachMonth() {
+        val natal = listOf("壬子", "乙卯", "甲子", "癸亥")
+        val c = snapshot("丙午", listOf("丙午"), natal).copy(daYun = null)
+        assertTrue(shifts(c, AnalysisScope.YEAR).any { it.kind == Shift.NEW && it.gan == "丙" })
+        assertFalse(shifts(c, AnalysisScope.MONTH).any { it.kind == Shift.NEW })
+        val noRoot = snapshot("丙子", natalGanZhi = natal).copy(daYun = null)
+        assertFalse(shifts(noRoot, AnalysisScope.YEAR).any { it.kind == Shift.NEW })
+    }
+
+    @Test
+    fun emergenceChecksExactStemAndPreviousExposure() {
+        val natal = listOf("庚子", "辛丑", "壬寅", "癸卯")
+        val chart = snapshot("己巳", listOf("己酉"), natal).copy(daYun = null)
+        assertTrue(shifts(chart, AnalysisScope.YEAR).any { it.kind == Shift.EMERGES && it.gan == "己" })
+        assertFalse(shifts(chart, AnalysisScope.MONTH).any { it.kind == Shift.EMERGES })
+        val other = snapshot("戊午", natalGanZhi = natal).copy(daYun = null)
+        assertFalse(shifts(other, AnalysisScope.YEAR).any { it.kind == Shift.EMERGES })
+    }
+
+    @Test
+    fun stemCombinationWithNewRootDiffersFromCombinationAlone() {
+        val natal = listOf("丙午", "戊辰", "戊子", "乙卯")
+        val both = snapshot("辛巳", natalGanZhi = natal).copy(daYun = null)
+        val only = snapshot("辛酉", natalGanZhi = natal).copy(daYun = null)
+        assertTrue(shifts(both, AnalysisScope.YEAR).any { it.kind == Shift.ROOT_CONTACT && it.bound && it.gan == "丙" })
+        assertFalse(shifts(only, AnalysisScope.YEAR).any { it.kind == Shift.ROOT_CONTACT })
+    }
+
+    @Test
+    fun activeOfficerAndOutputWithASealDoNotImplyAResult() {
+        val chart = snapshot("丁亥", natalGanZhi = listOf("乙丑", "戊子", "丁未", "壬子")).copy(daYun = null)
+        fun read(c: AnalysisSnapshot) = StructuredAnalysisEngine.analyze(c, whenTested, AnalysisScope.YEAR, "").plain
+        val result = read(chart)
+        assertEquals(listOf("工作或学业考核"), result.directions)
+        assertTrue("亥藏壬" in result.reason && "年柱乙为偏印" in result.reason)
+        assertEquals(Fortune.UNCLEAR, result.outlooks.single().fortune)
+        assertNull(result.matter)
+        assertEquals(result, read(chart.copy(natal = chart.natal.reversed())))
+        val noOutput = chart.copy(natal = chart.natal.map {
+            if (it.label == "月柱") pillar("月柱", "庚子", chart.dayMaster) else it
+        })
+        assertFalse("伤官与正官同时" in read(noOutput).reason)
     }
 
     private fun snapshot(

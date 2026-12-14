@@ -359,7 +359,7 @@ object StructuredAnalysisEngine {
         WORK_MONEY("工作上的收支"), RECEIPTS("费用核对"), EXPENSE_REVIEW("费用审核"),
         TEAM("团队分工"), PRESENTATION("汇报与展示"), FRIENDS("人际往来"), SHARED_COST("共同开支"),
         FAMILY_MONEY("家庭收支"), PERSONAL_PAPERS("个人手续"), HOME("日常生活"), LOVE("感情相处"),
-        WRITING("写作与修改"), CREATION("个人作品"), COAUTHOR("合作创作"), PLAN("个人计划"),
+        WRITING("写作与修改"), CREATION("个人作品"), PLAN("个人计划"),
         PLAN_COST("个人计划的开支"), WORK_CHANGE("岗位或工作安排有变"), STUDY_CHANGE("学业安排有变"),
         WORK_TRAVEL("因工作或学习换地点"), HOME_MOVE("出行或住处变动"), LOVE_CHANGE("感情相处有变")
     }
@@ -422,6 +422,76 @@ object StructuredAnalysisEngine {
             outlooks = outlooks)
     }
 
+    /** Read the changed stem first. Other visible stems can explain its function,
+     *  but an unchanged background alone cannot nominate an event. */
+    private fun flowReading(
+        snapshot: AnalysisSnapshot, dynamics: ChartDynamics, shifts: List<Transition>, balance: NatalSupport
+    ): PlainReading {
+        val active = dynamics.activeStems().map { (gan, label) -> GanZhiEngine.tenGod(snapshot.dayMaster, gan) to label }
+        val strongest = shifts.maxOf(Transition::kind)
+        val leading = shifts.filter { it.kind == strongest }
+        val notes = mutableListOf<String>()
+        val topics = leading.groupBy { godGroup(GanZhiEngine.tenGod(snapshot.dayMaster, it.gan)) }
+        val results = topics.toSortedMap().map { (role, changes) ->
+            val gods = changes.map { GanZhiEngine.tenGod(snapshot.dayMaster, it.gan) }
+            val growing = changes.all { it.grows }
+            fun companion(group: String) = active.firstOrNull { godGroup(it.first) == group }
+            val seal = companion("印")
+            val office = companion("官杀")
+            val output = companion("食伤")
+            val wealth = companion("财")
+            val combined = changes.any { it.bound }
+            val opposed = changes.any { it.kind == Shift.ROOT_CONTACT && !it.bound }
+            val conflict = growing && (("正官" in gods && active.any { it.first == "伤官" }) ||
+                ("伤官" in gods && active.any { it.first == "正官" }))
+            var topic = broadSubject(role).title
+            fun explain(pair: Pair<String, String>, text: String): String {
+                notes += "${pair.second}为${pair.first}，仍能起作用。$text"
+                return text
+            }
+            val summary = when {
+                !growing -> "原先起作用的${gods.distinct().joinToString("、")}受到限制。"
+                conflict -> {
+                    topic = "工作或学业考核"
+                    val other = active.first { it.first == if ("正官" in gods) "伤官" else "正官" }
+                    explain(other, "伤官与正官同时起作用，着重看提交或展示的成果能否符合要求。" +
+                        if (seal != null) "${seal.second}为${seal.first}，有制伤的可能。" else "")
+                }
+                role == "官杀" && seal != null || role == "印" && office != null -> {
+                    topic = "学业或工作要求"
+                    explain(if (role == "官杀") seal!! else office!!, "官杀生印，重点在按要求准备材料或学习。")
+                }
+                role == "食伤" && wealth != null || role == "财" && output != null -> {
+                    topic = "成果与收入"
+                    explain(if (role == "食伤") wealth!! else output!!, "食伤生财，重点在付出的劳动能否换来收入。")
+                }
+                role == "财" && office != null -> {
+                    topic = "履行职责所需的资源"
+                    explain(office, "财生官杀，重点在手头的资源能否支持任务。")
+                }
+                else -> changes.first().reason + "。"
+            }
+            val uncertain = combined || opposed || conflict || balance.strong == null || changes.map { it.grows }.distinct().size > 1
+            val kind = when {
+                uncertain -> Fortune.UNCLEAR
+                balance.favorable(role) == growing -> Fortune.FAVORABLE
+                else -> Fortune.ADVERSE
+            }
+            val caveat = when {
+                combined -> "天干有合，得根也不能直接断顺利。"
+                opposed -> "得根同时受冲，顺逆未定。"
+                conflict -> "制约与表达并存，结果未定。"
+                uncertain -> "扶抑方向未定。"
+                else -> "按进入本期前的强弱，$role${if (growing) "增强" else "减弱"}，取${kind.label}。"
+            }
+            TopicOutlook(topic, kind, caveat, summary + if (combined || opposed) caveat else "")
+        }
+        val reasons = (shifts.sortedByDescending { it.kind }.map { it.reason + "。" } + notes + balance.reason +
+            results.map { it.note }).distinct().joinToString("\n")
+        if (results.size > 2) return unresolved("多项作用同时改变，主次未明。\n$reasons")
+        return PlainReading(results.map { it.topic }, null, reasons, outlooks = results)
+    }
+
     private fun buildPlainReading(
         snapshot: AnalysisSnapshot, scope: AnalysisScope, layers: List<StructuredLayer>, history: ReadingHistory,
         keepWaterInClashingEarth: Boolean
@@ -432,11 +502,20 @@ object StructuredAnalysisEngine {
         val dynamics = ChartDynamics.compare(snapshot, layers, keepWaterInClashingEarth)
         val elements = ganElement.values.distinct().associateBy { elementTenGodGroup(snapshot.dayMaster, it) }
         val paths = snapshot.natal.flatMap { subjectPaths(snapshot, scope, current, earlier, it, dynamics, elements) }
+        val shifts = dynamics.transitions(snapshot, current)
+        val decisive = paths.any { it.change.size == ChangeSize.DEPENDENCY }
+        val balance = dynamics.balanceAtEntry(ganElement.getValue(snapshot.dayMaster))
+        // A newly visible stem may already be represented by the same change at a
+        // specific pillar. Preserve that location instead of counting the stem twice.
+        val leaders = bestPaths(if (decisive) paths.filter { it.change.size == ChangeSize.DEPENDENCY } else paths)
+        val localized = leaders.flatMap { it.change.changes }.map { it.element }.toSet()
+        if (!decisive && shifts.any { it.kind >= Shift.ROOT_CONTACT || ganElement[it.gan] !in localized }) {
+            return flowReading(snapshot, dynamics, shifts, balance)
+        }
         if (paths.isEmpty()) return unresolved("${current.label}${current.ganZhi}与本命四柱没有可用的直接关系。")
 
         // Select subjects before looking at examples or past corrections. The existence of a
         // stock example must never decide which part of life, or which outcome, we display.
-        val leaders = bestPaths(paths)
         val prior = earlier.firstOrNull()
         if (prior?.ganZhi == current.ganZhi && leaders.all { it.change.size == ChangeSize.CONTINUING }) {
             val wider = AnalysisScope.entries.find { it.label == prior.label }
@@ -449,13 +528,15 @@ object StructuredAnalysisEngine {
         }
         val bySubject = leaders.groupBy { it.subject }.toSortedMap(compareBy { it.title })
         val evidence = leaders.sortedBy { it.pillar + it.group }.flatMap { it.reasons }.distinct().joinToString("。", postfix = "。")
+        if (leaders.all { it.change.size == ChangeSize.CONTINUING }) {
+            return unresolved("${current.label}${current.ganZhi}只重复已有作用，未见新的主事。\n$evidence")
+        }
         if (bySubject.size > 2) return unresolved("有三个以上同样有依据的方向，分不出哪件为主。\n$evidence")
 
-        val balance = dynamics.balanceAtEntry(ganElement.getValue(snapshot.dayMaster))
         val outlooks = bySubject.map { (subject, group) -> judge(subject, group, balance, snapshot.dayMaster) }
         val notes = outlooks.map { it.note }
         val remaining = leaders.flatMap { it.change.changes }.map { it.reason }.distinct().filterNot { fact -> notes.any { fact in it } }
-        val reasons = (listOf(evidence, balance.reason) + remaining + notes).distinct().joinToString("\n")
+        val reasons = (listOf(evidence, balance.reason) + shifts.map { it.reason + "。" } + remaining + notes).distinct().joinToString("\n")
         val reading = PlainReading(bySubject.keys.map { it.title }, null, reasons, outlooks = outlooks)
         if (bySubject.size != 1 || scope == AnalysisScope.YEAR) return reading
 
@@ -480,10 +561,10 @@ object StructuredAnalysisEngine {
 
     private fun judge(subject: Subject, paths: List<SubjectPath>, balance: NatalSupport, dayMaster: String): TopicOutlook {
         fun result(kind: Fortune, text: String, summary: String = "") = TopicOutlook(subject.title, kind, text, summary)
-        if (paths.all { it.change.size == ChangeSize.CONTINUING }) {
-            return result(Fortune.UNCLEAR, "此前已有同样的作用，本期未见新的支撑变化。", "与前一时段相同，吉凶未见新的变化。")
-        }
         if (balance.strong == null) return result(Fortune.UNCLEAR, "这张盘用扶抑法分不清吉凶。")
+        if (paths.all { it.change.size == ChangeSize.CONTACT && it.additional.isEmpty() && !it.supported && !it.clash }) {
+            return result(Fortune.UNCLEAR, "只有干支接触，未见这件事的支撑发生变化。")
+        }
         if (paths.none { it.supported || it.change.size >= ChangeSize.SUPPORT || it.strength >= 3 }) {
             return result(Fortune.UNCLEAR, "本期对这件事的作用太弱，分不清有利还是不利。")
         }
@@ -795,7 +876,7 @@ object StructuredAnalysisEngine {
             }
             else -> when (pair) {
                 setOf("食伤", "印") -> Subject.WRITING
-                setOf("比劫", "食伤") -> Subject.COAUTHOR
+                setOf("比劫", "食伤") -> Subject.EXPRESSION
                 setOf("官杀", "印") -> Subject.PLAN
                 else -> null
             }
@@ -839,7 +920,6 @@ object StructuredAnalysisEngine {
         }
         Subject.FAMILY_MONEY -> if ("印" in path.themes) "核对一笔家庭账目" else null
         Subject.WRITING -> "修改一份书面材料"
-        Subject.COAUTHOR -> "和别人一起完成一份作品"
         Subject.TEAM -> if (path.joined || path.clash) "与同事重新商定分工" else null
         Subject.PLAN -> if ("官杀" in path.themes && "印" in path.themes) "按要求修改计划" else null
         Subject.LOVE -> if (path.joined) "与对方商量见面的安排" else null
@@ -854,7 +934,7 @@ object StructuredAnalysisEngine {
         layers: List<StructuredLayer>
     ): String {
         val tokens = linkedSetOf<String>()
-        tokens += "engine=local-rule-v2"
+        tokens += "engine=period-flow-v3"
         tokens += "chart=${snapshot.gender}:${snapshot.natal.joinToString("/") { it.ganZhi }}"
         snapshot.birth?.let { tokens += "birth=$it" }
         tokens += "sect=${snapshot.lateZiSect}"

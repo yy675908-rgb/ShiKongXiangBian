@@ -5,6 +5,9 @@ import com.shikongxiangbian.app.StructuredAnalysisEngine.ganElement
 import com.shikongxiangbian.app.StructuredAnalysisEngine.generates
 import com.shikongxiangbian.app.StructuredAnalysisEngine.zhiElement
 
+internal enum class Shift { NEW, EMERGES, ROOT_CONTACT, SWITCH }
+internal data class Transition(val gan: String, val reason: String, val kind: Shift, val bound: Boolean = false, val grows: Boolean = true)
+
 internal enum class ChangeSize { CONTINUING, CONTACT, SUPPORT, DEPENDENCY }
 
 internal data class ElementChange(val element: String, val grows: Boolean, val size: ChangeSize, val reason: String, val atPillar: Boolean)
@@ -122,6 +125,44 @@ internal class ChartDynamics private constructor(
         return entering.copy(reason = reason)
     }
 
+    // A root of the same element is not necessarily the very stem that has emerged.
+    // Keep exact stems for 透干 and use the surviving root set for viability.
+    fun transitions(chart: AnalysisSnapshot, layer: StructuredLayer): List<Transition> = buildList {
+        val month = chart.natal.single { it.label == "月柱" }
+        val stem = current.stem
+        val first = before.sites.none { it.gan == current.gan }
+        val rooted = after.rootKeys(stem)
+        val monthRoot = month.label in rooted
+        if (first && after.active(stem)) {
+            if (current.gan in month.hiddenGan && monthRoot) {
+                add(Transition(current.gan, "月令${month.zhi}藏${current.gan}，到${period}才透出${layer.tenGod}，月支的根仍在", Shift.EMERGES))
+            } else if (before.sites.none { it.stem == stem || stem in it.roots } && current.rootKey in rooted) {
+                add(Transition(current.gan, "此前干支没有$stem，${period}带来${layer.tenGod}，在${current.zhi}有根", Shift.NEW))
+            }
+        }
+        for (p in chart.natal.filter { it.label != "日柱" }.sortedBy { it.label }) {
+            val e = ganElement.getValue(p.gan)
+            val from = before.active(e)
+            val to = after.active(e)
+            val here = p.label + p.ganZhi
+            val contact = layer.stemRelations.single { p.label in it.targetLabels }
+            val freshRoot = current.rootKey !in before.rootKeys(e) && current.rootKey in after.rootKeys(e)
+            val exact = layer.latentThemes.any { it.startsWith(p.gan) }
+            if (to && freshRoot && exact && ("天干合" in contact.relation || contact.directConflict)) {
+                val kind = if (contact.directConflict) "相冲" else "相合"
+                add(Transition(p.gan, "${period}与${here}的天干$kind，同时${current.zhi}藏${p.gan}，使${p.tenGod}多了一处根",
+                    Shift.ROOT_CONTACT, "天干合" in contact.relation))
+            } else if (from != to) {
+                val detail = assess(p, setOf(e), stem, false, false).changes
+                    .firstOrNull { it.size == ChangeSize.DEPENDENCY && it.atPillar } ?: continue
+                add(Transition(p.gan, "${here}的${p.tenGod}发生变化，${detail.reason}", Shift.SWITCH, grows = to))
+            }
+        }
+    }
+
+    fun activeStems() = after.sites.filter { it.label != "日柱" && after.active(it.stem) }
+        .sortedBy { it.label }.map { it.gan to (it.label + it.gan) }
+
     fun activeBefore(element: String) = before.active(element)
 
     fun changedCarrierElement(label: String, plane: String): String? {
@@ -188,6 +229,7 @@ internal class ChartDynamics private constructor(
                 val controller = blocker?.let { (if (to) before else after).stemNames(it) }.orEmpty()
                 val reason = if (to) {
                     if (controller.isNotEmpty()) "${period}加入后，${names(controller)}对${element}的制约减弱"
+                    else if (before.stemNames(element).isNotEmpty()) "${period}加入后，原先已透的${element}得到支撑"
                     else "${period}加入后，${element}在天干透出并得到支撑"
                 } else {
                     if (controller.isNotEmpty()) "${period}加入后，${names(controller)}制住原先能起作用的${element}"
