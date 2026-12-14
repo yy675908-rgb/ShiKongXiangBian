@@ -11,11 +11,11 @@ android {
     defaultConfig {
         val sideBySide = providers.gradleProperty("sideBySide").orNull == "true"
         applicationId = if (sideBySide) "com.shikongxiangbian.app.standalone" else "com.shikongxiangbian.app"
-        manifestPlaceholders["appLabel"] = if (sideBySide) "时空象变 0.9.8" else "时空象变"
+        manifestPlaceholders["appLabel"] = if (sideBySide) "时空象变 1.0.0" else "时空象变"
         minSdk = 26
         targetSdk = 35
-        versionCode = 21
-        versionName = "0.9.8"
+        versionCode = 22
+        versionName = "1.0.0"
     }
 
     compileOptions {

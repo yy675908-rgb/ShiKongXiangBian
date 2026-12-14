@@ -18,6 +18,7 @@ internal data class SavedForecast(
         for (outlook in plain.outlooks) {
             val label = if (plain.outlooks.size == 1) outlook.fortune.label else outlook.line
             appendLine("【吉凶】$label")
+            if (outlook.summary.isNotBlank()) appendLine("【判断】${outlook.summary}")
         }
         when {
             plain.matter != null && plain.outlooks.isNotEmpty() -> appendLine("【可能的事】${plain.matter}")

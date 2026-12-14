@@ -131,7 +131,7 @@ private fun V7App(
         else -> "这个日期无法排盘。"
     }
     // 实际事件只追加校正；同一次取象的原文不因保存结果而重算。
-    val reading = remember(snapshot, target, scope) {
+    val reading = remember(snapshot, target, scope, memoryRaw) {
         if (snapshot != null && target != null) StructuredAnalysisEngine.analyze(snapshot, target, scope, memoryRaw) else null
     }
 
@@ -265,7 +265,7 @@ private fun V7AnalysisPage(
                 item { V7Natal(reading.natal) }
                 item { V7Layers(reading.layers) }
                 item { V7Palaces(reading.palaces) }
-                item { V7Section("往期核对") { Text(reading.memoryBefore, lineHeight = 20.sp) } }
+                item { V7Section("同一命盘与时段层级的往期核对") { Text(reading.memoryBefore, lineHeight = 20.sp) } }
             }
             item {
                 V7Section("核对实际情况") {
@@ -289,7 +289,7 @@ private fun V7Plain(plain: PlainReading, pinned: Boolean, onPin: () -> Unit) {
             if (plain.alternatives.isNotEmpty()) plain.limit?.let { Text(it, fontSize = 13.sp) }
         } else {
             for (outlook in plain.outlooks) {
-                val line = if (outlook.topic.isEmpty()) "事情和吉凶都分不清" else outlook.line
+                val line = if (outlook.topic.isEmpty()) "主事未定" else outlook.line
                 Text(line, fontSize = 19.sp, fontWeight = FontWeight.Bold, color = INK_V7, lineHeight = 27.sp)
                 if (outlook.summary.isNotEmpty()) Text(outlook.summary, lineHeight = 22.sp)
             }
